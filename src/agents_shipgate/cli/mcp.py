@@ -25,6 +25,7 @@ from agents_shipgate.core.codex_boundary import (
     resolve_changed_file_text,
 )
 from agents_shipgate.core.domain import Tool
+from agents_shipgate.core.wheel_layout import packaged_path
 from agents_shipgate.inputs.mcp_manifest import (
     NormalizedMcpServer,
     normalize_codex_config_mcp_servers,
@@ -223,9 +224,9 @@ def _load_mcp_policy(
 
 
 def _load_packaged_default_mcp_policy() -> dict[str, Any] | None:
-    candidate = (
-        Path(__file__).resolve().parents[1] / "_meta" / "policies" / "mcp-permissions.shipgate.yaml"
-    )
+    # The wheel's packaged copy, or in a source checkout the repository file
+    # it is built from: `./shipgate` and the wheel evaluate one default.
+    candidate = packaged_path("_meta/policies/mcp-permissions.shipgate.yaml")
     try:
         if candidate.is_file():
             loaded = yaml.safe_load(candidate.read_text(encoding="utf-8")) or {}
@@ -511,6 +512,9 @@ def _servers_tools_from_toml(
         data,
         source_ref=source_ref,
         source_path=source_path,
+        on_invalid_args=lambda message: diagnostics.append(AgentResultDiagnostic(
+            level="warning", code="mcp_toml_invalid_server_arguments", message=message, path=source_ref,
+        )),
     )
     return servers, tools_from_normalized_mcp_servers(servers)
 
@@ -564,6 +568,9 @@ def _servers_tools_from_mcp_json(
         data,
         source_ref=source_ref,
         source_path=source_path,
+        on_invalid_args=lambda message: diagnostics.append(AgentResultDiagnostic(
+            level="warning", code="mcp_json_invalid_server_arguments", message=message, path=source_ref,
+        )),
     )
     return servers, tools_from_normalized_mcp_servers(servers)
 

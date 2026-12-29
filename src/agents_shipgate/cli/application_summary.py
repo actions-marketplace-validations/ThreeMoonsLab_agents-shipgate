@@ -8,11 +8,13 @@ finding per changed agent, the first thing not read, one line per shared
 cause, and a question specific to what changed.
 
 It is presentation. It reads a finished payload and changes nothing in it: no
-status, row, direction, gap or exit code. Nothing it says is absent from a row,
-and every statement names the rows (by index into ``rows``) it summarizes. A
-statement that something was not read is never dropped to shorten a line:
-a finding with an unresolved binding or an unread reach is ``partial``, and the
-full list stays in the rows.
+status, row, direction, gap or exit code. Nothing it says is absent from a row
+or from ``read_same`` (an agent's bindings that read the same on both sides but
+are not established, which are not rows: #1146), and every statement about a
+change names the rows (by index into ``rows``) it summarizes. A statement that
+something was not read is never dropped to shorten a line: a finding with an
+unresolved binding, an unread reach or a binding that reads the same but is
+not established is ``partial``, and the full list stays in the payload.
 
 The text and the JSON ``summary`` block are one content model. ``summary_lines``
 renders the block and nothing else, so another renderer (the PR comment) can
@@ -47,6 +49,24 @@ FUNCTION_LIBRARIES = frozenset({"builtins", "subprocess", "os", "shutil", "async
 
 _QUOTED = re.compile(r"""(?<!\w)'[^']*'(?!\w)|(?<!\w)"[^"]*"(?!\w)|`[^`]*`""")
 _LOCATION = re.compile(r"[\w.\-/]+\.py(?::\d+)?")
+#: A reader's agent-level statement of a doubt it also attached to the
+#: agent's bindings: "OpenAI Agents SDK agent 'a' at app.py:3: its constructor
+#: identity is not established: …" is the bindings' "the constructor identity
+#: is not established: …".
+_AGENT_PREFIX = re.compile(
+    r"^(?:OpenAI Agents SDK agent '(?P<sdk>[^']*)' at [\w.\-/]+\.py:\d+|Google ADK agent '(?P<adk>[^']*)'): its "
+)
+
+
+def _as_binding_reason(reason: str) -> str:
+    return _AGENT_PREFIX.sub("the ", reason).rstrip(".")
+
+
+def _named_agent(reason: str) -> str | None:
+    """The agent a reader's agent-level statement names, or None."""
+
+    found = _AGENT_PREFIX.match(reason)
+    return None if found is None else found.group("sdk") if found.group("sdk") is not None else found.group("adk")
 
 
 def effect_phrase(effect: dict[str, Any]) -> str:
@@ -113,14 +133,37 @@ def _params(binding: dict[str, Any]) -> list[str]:
     return list(properties) if isinstance(properties, dict) else []
 
 
-def _what_changed(before: dict[str, Any], after: dict[str, Any]) -> list[str]:
-    """What differs between a tool's two sides, in the words a reviewer uses."""
+#: Why two sides that read the same are still a candidate (a row's
+#: ``doubts``, #1146): the reading is not of what is bound.
+_DOUBT_FACTS = {
+    "definition_identity": "reads the same on both sides, but which definition is bound is not established",
+    "settings": "reads the same on both sides, but the agent's declared settings were not read",
+    "unclassified": "reads the same on both sides, but what is bound is not established",
+}
+
+
+def _what_changed(
+    before: dict[str, Any], after: dict[str, Any], doubts: tuple[str, ...] | list[str] = ()
+) -> list[str]:
+    """What differs between a tool's two sides, in the words a reviewer uses.
+
+    Every part of a binding's compared meaning (``_meaning`` in
+    ``application_diff``) that can differ between two sides of one binding is
+    named here, and so is an implementation read on neither side. Nothing is a
+    change for a reason this cannot state: a binding that reads the same on
+    both sides is a row only for a doubt the row names in ``doubts`` (#1146),
+    and then that doubt is what is said. An empty answer for a row is a bug,
+    and a test holds every row to a non-empty one.
+    """
 
     changes: list[str] = []
     old = (before.get("definition") or {}).get("implementation_sha256")
     new = (after.get("definition") or {}).get("implementation_sha256")
     if old != new:
         changes.append("implementation changed")
+    elif old is None and "definition" in before and "definition" in after:
+        # No digest on either side is no reading: the body may have changed.
+        changes.append("implementation not read on either side; whether it changed is not established")
     if any(before.get(key) != after.get(key) for key in ("signature", "input_schema", "output_schema")):
         added = [name for name in _params(after) if name not in _params(before)]
         removed = [name for name in _params(before) if name not in _params(after)]
@@ -143,7 +186,11 @@ def _what_changed(before: dict[str, Any], after: dict[str, Any]) -> list[str]:
             if identity_before.get(key) != identity_after.get(key)
         )
         changes.append("tool object changed" + (f" ({', '.join(keys)})" if keys else ""))
-    return changes or ["binding details changed"]
+    if before.get("edge_type") != after.get("edge_type"):
+        changes.append(f"bound as {before.get('edge_type')} → {after.get('edge_type')}")
+    if not changes:
+        changes.extend(_DOUBT_FACTS[doubt] for doubt in doubts if doubt in _DOUBT_FACTS)
+    return changes
 
 
 def _reach_items(binding: dict[str, Any]) -> list[dict[str, Any]]:
@@ -238,7 +285,9 @@ def _entry(index: int, row: dict[str, Any]) -> dict[str, Any]:
     observed = after if after is not None else before
     facts: list[dict[str, Any]] = []
     if kind == "changed" and before is not None and after is not None:
-        facts.extend({"kind": "change", "text": text} for text in _what_changed(before, after))
+        facts.extend(
+            {"kind": "change", "text": text} for text in _what_changed(before, after, row.get("doubts", ()))
+        )
     if observed is not None and observed.get("object"):
         fact = {"kind": "object", "text": _object_text(observed)}
         credentials = [credential_phrase(item) for item in observed["object"].get("credential_sources") or []]
@@ -279,6 +328,11 @@ def _entry(index: int, row: dict[str, Any]) -> dict[str, Any]:
         "candidate_change": row["candidate_change"],
         "facts": facts,
     }
+    if change == "not_established" and kind == "changed" and before is not None and after is not None:
+        # Compare the fields that describe the binding. A fallback or doubt
+        # in the prose about that binding is not a specific change.
+        if _has_binding_difference(before, after):
+            entry["specific_change"] = True
     hop = _unresolved(observed) if change != "not_established" else None
     if hop is not None:
         entry["unresolved"] = hop
@@ -309,6 +363,23 @@ def _reach_moved(entry: dict[str, Any]) -> bool:
 def _kind(entry: dict[str, Any]) -> str:
     change = entry["change"]
     return change if change != "not_established" else (entry["candidate_change"] or change)
+
+
+def _has_binding_difference(before: dict[str, Any], after: dict[str, Any]) -> bool:
+    fields = ("signature", "input_schema", "output_schema", "bound_when", "agent_settings", "object", "edge_type")
+    old_digest = (before.get("definition") or {}).get("implementation_sha256")
+    new_digest = (after.get("definition") or {}).get("implementation_sha256")
+    return old_digest != new_digest or any(before.get(field) != after.get(field) for field in fields)
+
+
+def _candidate_priority(entry: dict[str, Any]) -> int:
+    if _reach_moved(entry):
+        return 0
+    if _kind(entry) in {"added", "removed"}:
+        return 1
+    if entry.get("specific_change"):
+        return 2
+    return 3
 
 
 def _mark(entry: dict[str, Any]) -> str:
@@ -433,25 +504,33 @@ def _questions(agent: str, entries: list[dict[str, Any]]) -> list[dict[str, Any]
     return [{"question": text, "rows": rows} for text, rows in asked.items()]
 
 
-def _side_gaps(payload: dict[str, Any]) -> list[tuple[str, str | None, str]]:
-    """Every gap and limit a side names, as (side, agent, reason)."""
+def _side_gaps(payload: dict[str, Any]) -> list[tuple[str, str | None, str | None, str]]:
+    """Every gap and limit a side names, as (side, agent, source, reason)."""
 
-    out: list[tuple[str, str | None, str]] = []
+    out: list[tuple[str, str | None, str | None, str]] = []
     for side in ("base", "head"):
         data = payload.get(side) or {}
-        attributed: dict[str, str | None] = {}
+        attributed: dict[str, tuple[str | None, str | None]] = {}
         for gap in data.get("coverage_gaps") or []:
-            attributed.setdefault(gap["reason"], gap.get("agent"))
+            attributed.setdefault(gap["reason"], (gap.get("agent"), gap.get("source")))
         for reason in data.get("limits") or []:
-            agent = attributed.get(reason)
+            agent, source = attributed.get(reason, (None, None))
             if agent is None:
                 # A multi-scope answer prefixes a limit with its scope.
-                agent = next(
+                agent, source = next(
                     (owner for known, owner in attributed.items() if reason.endswith(": " + known)),
-                    None,
+                    (None, None),
                 )
-            out.append((side, agent, reason))
+            out.append((side, agent, source, reason))
     return out
+
+
+def _same_source(source: str | None, sources: set[str]) -> bool:
+    """Whether a gap's source is one of a row's agent sources, however either is prefixed."""
+
+    return source is None or any(
+        known == source or known.endswith("/" + source) or source.endswith("/" + known) for known in sources
+    )
 
 
 def _first_named(reasons: list[str]) -> str:
@@ -463,6 +542,108 @@ def _first_named(reasons: list[str]) -> str:
 def _place(text: str) -> str | None:
     found = _LOCATION.search(text)
     return found.group(0) if found else None
+
+
+def _read_same(entry: dict[str, Any]) -> dict[str, Any]:
+    """One agent's bindings that read the same on both sides but are not established (#1146)."""
+
+    reasons = [reason for _side, items in sorted(entry["uncertainty"].items()) for reason in items]
+    first = _first_named(reasons)
+    return {
+        "count": len(entry["tools"]),
+        "tools": list(entry["tools"]),
+        "doubts": list(entry.get("doubts", [])),
+        "sides": sorted(entry["uncertainty"]),
+        "reasons": len(set(reasons)),
+        "first": first,
+        "at": _place(first),
+    }
+
+
+def _caveat_pattern(reason: str) -> str:
+    """A caveat's cause: a reader's agent-level spelling of a binding's doubt is the same cause."""
+
+    return pattern_of(_as_binding_reason(reason))
+
+
+def _caveat_causes(rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """Caveats on rows that state their change, one entry per cause (#1147).
+
+    Like ``causes``, with the place its example names; and each cause's
+    position, by pattern.
+    """
+
+    noted: dict[str, dict[str, Any]] = {}
+    for index, row in enumerate(rows):
+        for caveat in sorted(row.get("caveats") or [], key=lambda item: (item["side"], item["reason"])):
+            cause = noted.setdefault(
+                _caveat_pattern(caveat["reason"]),
+                {"example": caveat["reason"], "at": caveat["at"], "reasons": set(), "rows": set(), "sides": set(), "agents": []},
+            )
+            cause["reasons"].add(caveat["reason"])
+            cause["rows"].add(index)
+            cause["sides"].add(caveat["side"])
+            if row["agent"] not in cause["agents"]:
+                cause["agents"].append(row["agent"])
+    caveat_position = {pattern: index for index, pattern in enumerate(noted)}
+    caveats = [
+        {
+            "pattern": pattern,
+            "example": cause["example"],
+            "at": cause["at"],
+            "reasons": len(cause["reasons"]),
+            "rows": sorted(cause["rows"]),
+            "sides": sorted(cause["sides"]),
+            "agents": cause["agents"],
+        }
+        for pattern, cause in noted.items()
+    ]
+    return caveats, caveat_position
+
+
+def _untied_gaps(
+    payload: dict[str, Any], rows: list[dict[str, Any]], same: dict[tuple[str, str], dict[str, Any]]
+) -> dict[str | None, list[tuple[str, str]]]:
+    """Each agent's ``(side, reason)`` limits that nothing else in the output states."""
+
+    # Reasons already stated elsewhere in the output: by a row, by the
+    # statement about bindings that read the same, or as a scope limit under
+    # the scope line.
+    tied = {reason for row in rows for reasons in row["uncertainty"].values() for reason in reasons}
+    tied |= {caveat["reason"] for row in rows for caveat in row.get("caveats") or []}
+    tied |= {reason for entry in same.values() for reasons in entry["uncertainty"].values() for reason in reasons}
+    tied |= set((payload.get("scope_selection") or {}).get("limits") or [])
+    # The agent's own statement of a doubt its bindings carry is said by them
+    # (#1147: a caveat is stated once per cause): the same agent's, in the
+    # same source, never another agent's identically worded doubt.
+    owned: dict[tuple[str, str], set[str]] = {}
+    for row in rows:
+        for reason in [*(r for reasons in row["uncertainty"].values() for r in reasons),
+                       *(caveat["reason"] for caveat in row.get("caveats") or [])]:
+            owned.setdefault((row["agent"], _as_binding_reason(reason)), set()).add(row["agent_source"])
+    for entry in same.values():
+        for reason in (r for reasons in entry["uncertainty"].values() for r in reasons):
+            owned.setdefault((entry["agent"], _as_binding_reason(reason)), set()).add(entry["agent_source"])
+    by_agent: dict[str | None, list[tuple[str, str]]] = {}
+    for side, agent, source, reason in _side_gaps(payload):
+        # A limit recorded for no agent still names its agent in its text.
+        owner = agent if agent is not None else _named_agent(reason)
+        sources = owned.get((owner, _as_binding_reason(reason))) if owner is not None else None
+        if reason not in tied and not (sources is not None and _same_source(source, sources)):
+            by_agent.setdefault(agent, []).append((side, reason))
+    return by_agent
+
+
+def _entry_caveats(
+    entries: list[dict[str, Any]], rows: list[dict[str, Any]], caveat_position: dict[str, int]
+) -> list[int]:
+    """Set each tool entry's ``caveats`` (positions in ``summary.caveats``); the finding's, sorted."""
+
+    for entry in entries:
+        entry["caveats"] = sorted(
+            {caveat_position[_caveat_pattern(caveat["reason"])] for caveat in rows[entry["row"]].get("caveats") or []}
+        )
+    return sorted({cause for entry in entries for cause in entry["caveats"]})
 
 
 def build_summary(payload: dict[str, Any]) -> dict[str, Any]:
@@ -503,14 +684,12 @@ def build_summary(payload: dict[str, Any]) -> dict[str, Any]:
         for pattern in patterns
     ]
 
-    # Reasons already stated elsewhere in the output: by a row, or as a
-    # scope limit under the scope line.
-    tied = {reason for row in rows for reasons in row["uncertainty"].values() for reason in reasons}
-    tied |= set((payload.get("scope_selection") or {}).get("limits") or [])
-    by_agent: dict[str | None, list[tuple[str, str]]] = {}
-    for side, agent, reason in _side_gaps(payload):
-        if reason not in tied:
-            by_agent.setdefault(agent, []).append((side, reason))
+    caveats, caveat_position = _caveat_causes(rows)
+
+    # Bindings that read the same on both sides, which are not rows, by agent:
+    # their doubt is stated once, on the agent (#1146).
+    same = {(entry["agent_source"], entry["agent"]): entry for entry in payload.get("read_same") or []}
+    by_agent = _untied_gaps(payload, rows, same)
 
     findings: list[dict[str, Any]] = []
     claimed: set[str | None] = set()
@@ -528,6 +707,7 @@ def build_summary(payload: dict[str, Any]) -> dict[str, Any]:
         ]
         own = sorted({cause for _, cause, _ in reasons_here})
         observed = rows[idxs[0]]["after"] or rows[idxs[0]]["before"] or {}
+        read_same = _read_same(same[(source, name)]) if (source, name) in same else None
         first: dict[str, Any] | None = None
         if reasons_here:
             # A reason that names a place is a hop; one that does not is the
@@ -538,6 +718,8 @@ def build_summary(payload: dict[str, Any]) -> dict[str, Any]:
             first = {"kind": "binding", "text": reason, "row": index}
         elif limits:
             first = {"kind": "agent", "text": _first_named([reason for _, reason in limits]), "row": None}
+        elif read_same is not None:
+            first = {"kind": "agent", "text": read_same["first"], "row": None}
         else:
             hopped = next((e for e in entries if "unresolved" in e), None)
             if hopped is not None:
@@ -545,10 +727,12 @@ def build_summary(payload: dict[str, Any]) -> dict[str, Any]:
                 first = {"kind": "reach", "text": f"{hop['at']} {hop['why']}", "row": hopped["row"]}
         if first is not None:
             first["at"] = _place(first["text"])
+        noted_here = _entry_caveats(entries, rows, caveat_position)
         finding: dict[str, Any] = {
             "agent": name,
             "agent_source": observed.get("agent_source", source),
-            "status": "partial" if first is not None else "compared",
+            # A stated row with caveats is not a complete answer either (#1147).
+            "status": "partial" if first is not None or noted_here else "compared",
             "rows": idxs,
             "counts": {kind: counts.get(kind, 0) for kind in _KINDS},
             "first_unresolved": first,
@@ -557,6 +741,7 @@ def build_summary(payload: dict[str, Any]) -> dict[str, Any]:
             "unchanged_capabilities": _capability_words(entries, frozenset({"reaches_same"})),
             "tools": entries,
             "causes": own,
+            "caveats": noted_here,
             "questions": _questions(name, entries),
         }
         if limits:
@@ -565,7 +750,12 @@ def build_summary(payload: dict[str, Any]) -> dict[str, Any]:
                 "sides": sorted({side for side, _ in limits}),
                 "first": _first_named([reason for _, reason in limits]),
             }
+        if read_same is not None:
+            finding["read_same"] = read_same
         findings.append(finding)
+    # The findings that state a change lead; those whose every row is withheld
+    # follow, in row order within each (#1147).
+    findings.sort(key=lambda finding: not _states_a_change(finding))
 
     effects = Counter(
         (entry["effect"]["effect"], entry["effect"]["status"])
@@ -575,10 +765,16 @@ def build_summary(payload: dict[str, Any]) -> dict[str, Any]:
     )
     unestablished = sum(1 for row in rows if row["change"] == "not_established")
     summary: dict[str, Any] = {
-        "counts": {"total": len(rows), **{kind: sum(1 for r in rows if r["change"] == kind) for kind in _KINDS}},
+        "counts": {
+            "total": len(rows),
+            **{kind: sum(1 for r in rows if r["change"] == kind) for kind in _KINDS},
+            # Rows that state their change and carry caveats (#1147).
+            "with_caveats": sum(1 for row in rows if row.get("caveats")),
+        },
         "findings": findings,
         "effects": [{"effect": e, "status": s, "count": n} for (e, s), n in effects.items()],
         "causes": causes,
+        "caveats": caveats,
         "not_read": [
             {
                 "agent": agent,
@@ -590,12 +786,26 @@ def build_summary(payload: dict[str, Any]) -> dict[str, Any]:
             if agent not in claimed
         ],
     }
+    # An agent with no row states its bindings that read the same here, once.
+    unclaimed = [
+        {"agent": entry["agent"], "agent_source": entry["agent_source"], **_read_same(entry)}
+        for key, entry in same.items()
+        if key not in order
+    ]
+    if unclaimed:
+        summary["read_same"] = unclaimed
     if unestablished:
         summary["question"] = (
             f"Resolve the named causes before treating the {unestablished} candidate "
             f"change{'s' if unestablished != 1 else ''} as {'a change' if unestablished == 1 else 'changes'}."
         )
     return summary
+
+
+def _states_a_change(finding: dict[str, Any]) -> bool:
+    """Whether any of the finding's rows states its change, with or without caveats."""
+
+    return any(entry["change"] != "not_established" for entry in finding["tools"])
 
 
 def _plural(count: int, noun: str) -> str:
@@ -635,6 +845,8 @@ def _tool_line(entry: dict[str, Any]) -> str:
             parts.append("no outbound call or library effect established")
         elif entry["change"] == "removed":
             parts.append("no outbound call or library effect established before")
+        elif not parts:
+            parts.append("reach is not established")
     hop = entry.get("unresolved")
     if hop:
         more = hop["count"] - 1
@@ -654,12 +866,64 @@ def _effects_line(effects: list[dict[str, Any]]) -> str | None:
     )
 
 
+def _read_same_line(agent: str, item: dict[str, Any]) -> str:
+    """Bindings that read the same but are not established, as one statement about their agent.
+
+    It says what the doubt is: whether the agent's construction holds them,
+    or which files an import search reaches for them (#1146).
+    """
+
+    one = item["count"] == 1
+    more = item["reasons"] - 1
+    them = "it" if one else "them"
+    doubts = set(item.get("doubts") or ())
+    holds = f"whether {agent} holds {them}"
+    search = f"which file{'' if one else 's'} an import search reaches for {them}"
+    if doubts == {"import_search"}:
+        doubt = f"{search} is not established"
+    elif "import_search" in doubts:
+        doubt = f"{holds}, and {search}, are not established"
+    else:
+        doubt = f"{holds} is not established"
+    return (
+        f"{_plural(item['count'], 'binding')} read{'s' if one else ''} the same on both sides "
+        f"({_names(item['tools'])}); {doubt}: {item['first']}"
+        + (f" (and {_plural(more, 'more reason')})" if more else "")
+    )
+
+
+def _doubt_notes(finding: dict[str, Any]) -> list[str]:
+    """What a finding's first line says it did not read, and how many caveats follow (#1147)."""
+
+    notes: list[str] = []
+    first = finding["first_unresolved"]
+    if first is not None:
+        notes.append(f"not read beyond {first['at']}" if first["at"] else f"not read: {first['text']}")
+    noted = finding.get("caveats") or []
+    if noted:
+        # Each caveat is stated once, under ``Caveats:``; the finding counts them.
+        notes.append(f"{_plural(len(noted), 'caveat')} below")
+    return notes
+
+
 def finding_lines(finding: dict[str, Any], *, qualify: bool = False, full: bool = True) -> list[str]:
     """One finding as text; the first line stands alone."""
 
     entries = sorted(finding["tools"], key=_display_key)
     counts = finding["counts"]
     established = [e for e in entries if e["change"] != "not_established"]
+    candidates = [e for e in entries if e["change"] == "not_established"]
+    large_finding = len(entries) > MAX_TOOL_LINES
+    read_same = finding.get("read_same")
+    binding_count = len(entries) + (read_same["count"] if read_same is not None else 0)
+    large_candidate_finding = not established and (
+        large_finding or (len(entries) == MAX_TOOL_LINES and read_same is not None)
+    )
+    # The stable sort keeps display order within each priority.
+    candidate_details = sorted(
+        (entry for entry in candidates if _candidate_priority(entry) < 3),
+        key=_candidate_priority,
+    ) if large_candidate_finding else []
     name = finding["agent"] + (f" ({finding['agent_source']})" if qualify else "")
     if len(entries) <= MAX_HEADER_TOOLS:
         what = _names([f"{_mark(e)}{e['tool']}" for e in entries], MAX_HEADER_TOOLS)
@@ -670,10 +934,13 @@ def finding_lines(finding: dict[str, Any], *, qualify: bool = False, full: bool 
                 names = _names([f"{_MARKS[kind]}{e['tool']}" for e in established if e["change"] == kind], 3)
                 parts.append(f"{counts[kind]} {kind} ({names})")
         if counts["not_established"]:
-            candidates = Counter(e["candidate_change"] or "" for e in entries if e["change"] == "not_established")
+            candidate_counts = Counter(e["candidate_change"] or "" for e in candidates)
             detail = ", ".join(
-                f"{n} candidate {_CANDIDATE_NOUN.get(kind, 'change')}s" for kind, n in sorted(candidates.items())
+                f"{n} candidate {_CANDIDATE_NOUN.get(kind, 'change')}s" for kind, n in sorted(candidate_counts.items())
             )
+            if not full and not established and candidate_details:
+                names = _names([f"{_mark(e)}{e['tool']}" for e in candidate_details], MAX_TOOL_LINES)
+                detail += f"; {names}"
             parts.append(f"{counts['not_established']} not established ({detail})")
         what = "; ".join(parts)
     notes: list[str] = []
@@ -696,26 +963,30 @@ def finding_lines(finding: dict[str, Any], *, qualify: bool = False, full: bool 
                         else ""
                     )
                 )
-    first = finding["first_unresolved"]
-    if first is not None:
-        notes.append(f"not read beyond {first['at']}" if first["at"] else f"not read: {first['text']}")
+    if large_finding and established and candidates:
+        notes.append("candidate details in --json summary.findings")
+    notes.extend(_doubt_notes(finding))
     lines = [f"{name} [{finding['status']}]: {what}" + (f" ({'; '.join(notes)})" if notes else "")]
     if not full:
         return lines
-    # A tool that reaches something gets its own line; the rest do too while
-    # the finding is small enough to read as a list.
-    # A candidate gets a line only when the finding has nothing established to
-    # show: beside established rows it is counted, and its cause is below.
-    candidates_too = not established
-    shown = (
-        [e for e in entries if e["change"] != "not_established" or (candidates_too and _has_capability(e))]
-        if len(entries) <= MAX_TOOL_LINES
-        else [e for e in entries if _reach_moved(e) and (candidates_too or e["change"] != "not_established")][
-            :MAX_TOOL_LINES
-        ]
-    )
+    if established:
+        shown = established if len(entries) <= MAX_TOOL_LINES else [
+            entry for entry in established if _reach_moved(entry)
+        ][:MAX_TOOL_LINES]
+    elif large_candidate_finding:
+        shown = [
+            entry for entry in candidate_details
+            if binding_count > MAX_HEADER_TOOLS or entry["facts"]
+        ][:MAX_TOOL_LINES]
+    else:
+        shown = [entry for entry in entries if _has_capability(entry)]
     for entry in shown:
         lines.append("  " + _tool_line(entry))
+    if large_candidate_finding and len(candidates) > len(shown):
+        omitted = len(candidates) - len(shown)
+        named = len(candidate_details) - len(shown)
+        detail = f" ({named} with a named change)" if named else ""
+        lines.append(f"  {_plural(omitted, 'additional candidate')}{detail}: see --json summary.findings.")
     rest = [e for e in established if e not in shown]
     if rest:
         groups = Counter(
@@ -737,6 +1008,8 @@ def finding_lines(finding: dict[str, Any], *, qualify: bool = False, full: bool 
             + (f"; still reaching {', '.join(still[:3])}" + (f", and {len(still) - 3} more" if len(still) > 3 else "") if still else "")
             + (f"; reach not read in full for {unread}" if unread else "")
         )
+    if read_same is not None:
+        lines.append("  " + _read_same_line(finding["agent"], read_same))
     if "agent_limits" in finding:
         limits = finding["agent_limits"]
         lines.append(
@@ -751,27 +1024,92 @@ def finding_lines(finding: dict[str, Any], *, qualify: bool = False, full: bool 
     return lines
 
 
+def _caveat_lines(summary: dict[str, Any]) -> list[str]:
+    """Each caveat on a stated row, once per cause (#1147)."""
+
+    caveats = summary.get("caveats") or []
+    if not caveats:
+        return []
+    rows = summary["counts"].get("with_caveats", 0)
+    states, lists, them = ("states its", "the list", "it") if rows == 1 else ("state their", "the lists", "them")
+    lines = [
+        f"Caveats: {_plural(rows, 'row')} {states} change as read. No file read was seen to change {lists}; the rest of "
+        f"the program, and code outside those files, was not proven to leave {them} so ({_plural(len(caveats), 'cause')})."
+    ]
+    for cause in caveats[:MAX_CAUSE_LINES]:
+        extra = []
+        if cause["reasons"] > 1:
+            extra.append(f"{cause['reasons'] - 1} similar")
+        extra.append(f"{_plural(len(cause['rows']), 'row')}, {'/'.join(cause['sides'])}")
+        lines.append(f"  - {cause['example']} [{'; '.join(extra)}]")
+    if len(caveats) > MAX_CAUSE_LINES:
+        lines.append(f"  - and {len(caveats) - MAX_CAUSE_LINES} more causes (see --json summary.caveats)")
+    return lines
+
+
+def _kinds_text(total: dict[str, int]) -> str:
+    """The row counts by change, and how many of them carry caveats (#1147)."""
+
+    kinds = ", ".join(f"{total[kind]} {kind.replace('_', ' ')}" for kind in _KINDS if total[kind])
+    if total.get("with_caveats"):
+        kinds += f"; {total['with_caveats']} of them stated with caveats"
+    return kinds
+
+
+def _findings_text(summary: dict[str, Any], names: Counter[str]) -> list[str]:
+    """Every finding, with each caveat once between the stated and the withheld ones (#1147).
+
+    What the change is leads, then each caveat on it once, then what was
+    withheld. Findings arrive stated-first.
+    """
+
+    lines: list[str] = []
+    stated = sum(1 for finding in summary["findings"] if _states_a_change(finding))
+    for position, finding in enumerate(summary["findings"]):
+        if position == stated:
+            lines.extend(_caveat_lines(summary))
+        lines.extend(
+            finding_lines(finding, qualify=names[finding["agent"]] > 1, full=position < MAX_FINDINGS_FULL)
+        )
+    if stated == len(summary["findings"]):
+        lines.extend(_caveat_lines(summary))
+    return lines
+
+
 def summary_lines(summary: dict[str, Any]) -> list[str]:
     """The text a reviewer reads first, from the ``summary`` block alone."""
 
     total = summary["counts"]
     lines: list[str] = []
     if total["total"]:
-        kinds = ", ".join(f"{total[kind]} {kind.replace('_', ' ')}" for kind in _KINDS if total[kind])
+        kinds = _kinds_text(total)
         effects = _effects_line(summary["effects"])
         lines.append(
             f"Findings: {_plural(len(summary['findings']), 'changed agent')}, {_plural(total['total'], 'row')} ({kinds})"
             + (f"; {effects}" if effects else "")
             + "."
         )
-    names = Counter(f["agent"] for f in summary["findings"])
-    for position, finding in enumerate(summary["findings"]):
-        lines.extend(
-            finding_lines(finding, qualify=names[finding["agent"]] > 1, full=position < MAX_FINDINGS_FULL)
-        )
+    unclaimed = summary.get("read_same") or []
+    # One agent name built in two files is qualified wherever it is printed.
+    names = Counter([f["agent"] for f in summary["findings"]] + [item["agent"] for item in unclaimed])
+    lines.extend(_findings_text(summary, names))
     if len(summary["findings"]) > MAX_FINDINGS_FULL:
         more = len(summary["findings"]) - MAX_FINDINGS_FULL
         lines.append(f"{_plural(more, 'more agent')}: tool lines and questions are in --json summary.findings.")
+    if unclaimed:
+        # Agents with no row: what reads the same on them is not a change,
+        # and not established either (#1146).
+        bindings = sum(item["count"] for item in unclaimed)
+        lines.append(
+            f"Read the same, not established: {_plural(bindings, 'binding')} on "
+            f"{_plural(len(unclaimed), 'agent')} with no row."
+        )
+        for item in unclaimed[:MAX_FINDINGS_FULL]:
+            name = item["agent"] + (f" ({item['agent_source']})" if names[item["agent"]] > 1 else "")
+            lines.append("  " + _read_same_line(name, item))
+        if len(unclaimed) > MAX_FINDINGS_FULL:
+            more = len(unclaimed) - MAX_FINDINGS_FULL
+            lines.append(f"  and {_plural(more, 'more agent')} (see --json summary.read_same)")
     causes = summary["causes"]
     if causes:
         unestablished = total["not_established"]

@@ -14,14 +14,18 @@ from __future__ import annotations
 import os
 import posixpath
 import stat
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from agents_shipgate.core.boundary_registry import BOUNDARY_ADAPTERS
 from agents_shipgate.core.globbing import glob_match, glob_match_ci
 from agents_shipgate.invocation import render_command
 from agents_shipgate.schemas.instruction_structure import ConditionalInstructionEditRule
+
+if TYPE_CHECKING:
+    from agents_shipgate.schemas.manifest import AgentsShipgateManifest
 
 # Ordered (class, glob) classification of a repo's release trust roots —
 # the surfaces that define the gate in any repo that has adopted
@@ -242,6 +246,61 @@ class IdentityReadBudgetExceeded(ValueError):
     """A graph-scoped identity reader exhausted its aggregate resource budget."""
 
 
+IdentityValidationPhase = Literal["read", "final_validation"]
+IdentityObservation = Literal[
+    "identity_mismatch",
+    "entries_changed",
+    "kind_changed",
+    "root_changed",
+    "inspection_unavailable",
+    "not_singly_linked_regular_file",
+    "size_limit_exceeded",
+]
+
+
+class IdentityValidationFailure(ValueError):
+    """A refused identity-bound read, with the facts the refusing branch knew (#588).
+
+    ``phase`` is ``read`` for a refusal while a file is read, and
+    ``final_validation`` for :meth:`IdentityBoundReadSession.finish`.
+    ``entry`` is the root-relative POSIX spelling of the one captured entry
+    the refusal is about, or ``None`` for the read root itself. It is the
+    spelling the session already held, so recovering it needs no second
+    filesystem read; it is private and must be bounded and redacted before
+    anything publishes it. ``observation`` is what the branch observed:
+
+    * ``identity_mismatch``: the entry's no-follow identity is not the one
+      captured when it was read, including an entry that is no longer there;
+    * ``entries_changed``: a directory's exact name inventory is not the one
+      captured;
+    * ``kind_changed``: an enumerated entry's no-follow kind is not the one
+      captured;
+    * ``root_changed``: the read root's identity is not the one captured;
+    * ``inspection_unavailable``: the entry could not be inspected, so the
+      branch observed no change and claims none. A captured entry the
+      filesystem reports as absent was observed, not uninspected: that is
+      ``identity_mismatch``;
+    * ``not_singly_linked_regular_file`` and ``size_limit_exceeded``: a read
+      refused for what the entry is, not for a change.
+
+    The message keeps the prose existing callers match. Classify a failure by
+    these attributes, never by parsing the message.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        phase: IdentityValidationPhase,
+        observation: IdentityObservation,
+        entry: str | None,
+    ) -> None:
+        super().__init__(message)
+        self.phase: IdentityValidationPhase = phase
+        self.observation: IdentityObservation = observation
+        self.entry = entry
+
+
 @dataclass
 class IdentityReadBudget:
     """Aggregate entry/byte budget shared by one or more read sessions."""
@@ -339,28 +398,52 @@ class IdentityBoundReadSession:
     def read_bytes(self, relative: Path, *, max_bytes: int) -> bytes:
         """Read one session-relative file within per-file and aggregate limits."""
 
+        raw, _mode = self.read_bytes_and_mode(relative, max_bytes=max_bytes)
+        return raw
+
+    def read_bytes_and_mode(
+        self, relative: Path, *, max_bytes: int | None = None,
+    ) -> tuple[bytes, int]:
+        """Read bytes and the mode of the same file, with an optional per-file cap."""
+
         if self._finished:
             raise ValueError("identity-read session is already finished")
-        if relative.is_absolute() or ".." in relative.parts or max_bytes < 0:
+        if relative.is_absolute() or ".." in relative.parts or (
+            max_bytes is not None and max_bytes < 0
+        ):
             raise ValueError("path is outside the identity-bound read root")
         components = self._inspect_components(relative)
         if not components:
             raise ValueError("identity-bound reads require a file path")
         final_metadata = components[-1][2]
         if not stat.S_ISREG(final_metadata.st_mode) or final_metadata.st_nlink != 1:
-            raise ValueError("path is not one singly-linked regular file")
-        if final_metadata.st_size > max_bytes:
-            raise ValueError(f"file exceeds the {max_bytes}-byte read limit")
+            raise IdentityValidationFailure(
+                "path is not one singly-linked regular file",
+                phase="read",
+                observation="not_singly_linked_regular_file",
+                entry=relative.as_posix(),
+            )
+        if max_bytes is not None and final_metadata.st_size > max_bytes:
+            raise IdentityValidationFailure(
+                f"file exceeds the {max_bytes}-byte read limit",
+                phase="read",
+                observation="size_limit_exceeded",
+                entry=relative.as_posix(),
+            )
         remaining = self._budget.remaining_bytes
         if final_metadata.st_size > remaining:
             raise IdentityReadBudgetExceeded(
                 "identity reads exceeded their aggregate byte bound"
             )
+        if max_bytes is None:
+            # Leave the aggregate guard responsible for reporting this bound.
+            max_bytes = remaining + 1
 
         file_flags = (
             os.O_RDONLY
             | getattr(os, "O_NOFOLLOW", 0)
             | getattr(os, "O_NONBLOCK", 0)
+            | getattr(os, "O_BINARY", 0)
         )
         if os.open not in os.supports_dir_fd:
             raw = self._read_portable(
@@ -378,7 +461,7 @@ class IdentityBoundReadSession:
                 remaining=remaining,
             )
         self._budget.consume_bytes(len(raw))
-        return raw
+        return raw, final_metadata.st_mode
 
     def directory_entries(
         self,
@@ -415,36 +498,120 @@ class IdentityBoundReadSession:
 
         if self._finished:
             return
-        current_root = self.root.lstat()
+        try:
+            current_root = self.root.lstat()
+        except FileNotFoundError as exc:
+            raise IdentityValidationFailure(
+                "identity-read root changed while files were read",
+                phase="final_validation",
+                observation="root_changed",
+                entry=None,
+            ) from exc
+        except OSError as exc:
+            raise IdentityValidationFailure(
+                "identity-read root could not be inspected during final validation",
+                phase="final_validation",
+                observation="inspection_unavailable",
+                entry=None,
+            ) from exc
         if _identity_stat(current_root) != _identity_stat(self._root_metadata):
-            raise ValueError("identity-read root changed while files were read")
+            raise IdentityValidationFailure(
+                "identity-read root changed while files were read",
+                phase="final_validation",
+                observation="root_changed",
+                entry=None,
+            )
         for directory in sorted(self._snapshots, key=os.fspath):
             snapshot = self._snapshots[directory]
-            current_names = self._scan_names(directory)
+            try:
+                current_names = self._scan_names(directory)
+            except IdentityValidationFailure as exc:
+                # This listing is the final pass's own inspection.
+                raise IdentityValidationFailure(
+                    str(exc),
+                    phase="final_validation",
+                    observation=exc.observation,
+                    entry=exc.entry,
+                ) from exc.__cause__
             if current_names != snapshot.names:
-                raise ValueError(
-                    "directory entries changed while identity-bound files were read"
+                raise IdentityValidationFailure(
+                    "directory entries changed while identity-bound files were read",
+                    phase="final_validation",
+                    observation="entries_changed",
+                    entry=self._entry(directory),
                 )
             for name, expected_kind in sorted(snapshot.entry_kinds.items()):
                 requested = directory / name
-                if _directory_member_kind(requested) != expected_kind:
-                    raise ValueError("directory entry kind changed while inputs were read")
+                try:
+                    current_kind = _directory_member_kind(requested)
+                except FileNotFoundError as exc:
+                    raise IdentityValidationFailure(
+                        "directory entry changed while it was read",
+                        phase="final_validation",
+                        observation="identity_mismatch",
+                        entry=self._entry(requested),
+                    ) from exc
+                except OSError as exc:
+                    raise IdentityValidationFailure(
+                        "directory entry could not be inspected during final validation",
+                        phase="final_validation",
+                        observation="inspection_unavailable",
+                        entry=self._entry(requested),
+                    ) from exc
+                if current_kind != expected_kind:
+                    raise IdentityValidationFailure(
+                        "directory entry kind changed while inputs were read",
+                        phase="final_validation",
+                        observation="kind_changed",
+                        entry=self._entry(requested),
+                    )
             for name, expected in sorted(snapshot.observed.items()):
                 if name not in current_names:
-                    raise ValueError("path changed lexical identity while it was read")
+                    raise IdentityValidationFailure(
+                        "path changed lexical identity while it was read",
+                        phase="final_validation",
+                        observation="entries_changed",
+                        entry=self._entry(directory),
+                    )
                 requested = directory / name
                 try:
                     current = requested.lstat()
+                except FileNotFoundError as exc:
+                    # The captured entry is gone: an observed change.
+                    raise IdentityValidationFailure(
+                        "path changed while it was read",
+                        phase="final_validation",
+                        observation="identity_mismatch",
+                        entry=self._entry(requested),
+                    ) from exc
                 except OSError as exc:
-                    raise ValueError("path changed while it was read") from exc
+                    # Failing to look is not seeing a change: name the entry,
+                    # and claim nothing about its content or identity.
+                    raise IdentityValidationFailure(
+                        "path could not be inspected during final validation",
+                        phase="final_validation",
+                        observation="inspection_unavailable",
+                        entry=self._entry(requested),
+                    ) from exc
                 if (
                     stat.S_ISLNK(current.st_mode)
                     or _is_reparse_point(current)
                     or _is_junction(requested)
                     or _identity_stat(current) != _identity_stat(expected)
                 ):
-                    raise ValueError("path changed identity while it was read")
+                    raise IdentityValidationFailure(
+                        "path changed identity while it was read",
+                        phase="final_validation",
+                        observation="identity_mismatch",
+                        entry=self._entry(requested),
+                    )
         self._finished = True
+
+    def _entry(self, path: Path) -> str | None:
+        """The root-relative POSIX spelling of one captured lexical path."""
+
+        relative = path.relative_to(self.root)
+        return None if relative == Path() else relative.as_posix()
 
     def directory_entry_kind(self, relative: Path) -> str:
         """Observe one enumerated name's no-follow kind, without reading bytes.
@@ -571,8 +738,22 @@ class IdentityBoundReadSession:
                     names.add(entry.name)
         except IdentityReadBudgetExceeded:
             raise
+        except FileNotFoundError as exc:
+            # Every directory listed here was just seen: its absence is an
+            # observed change, not a failure to look.
+            raise IdentityValidationFailure(
+                "directory changed while it was read",
+                phase="read",
+                observation="identity_mismatch",
+                entry=self._entry(directory),
+            ) from exc
         except OSError as exc:
-            raise ValueError("directory could not be inspected safely") from exc
+            raise IdentityValidationFailure(
+                "directory could not be inspected safely",
+                phase="read",
+                observation="inspection_unavailable",
+                entry=self._entry(directory),
+            ) from exc
         return frozenset(names)
 
     def _read_with_dir_fds(
@@ -614,7 +795,12 @@ class IdentityBoundReadSession:
             ):
                 raw.extend(chunk)
                 if len(raw) > max_bytes:
-                    raise ValueError(f"file exceeds the {max_bytes}-byte read limit")
+                    raise IdentityValidationFailure(
+                        f"file exceeds the {max_bytes}-byte read limit",
+                        phase="read",
+                        observation="size_limit_exceeded",
+                        entry="/".join(part for _parent, part, _meta in components),
+                    )
                 if len(raw) > remaining:
                     raise IdentityReadBudgetExceeded(
                         "identity reads exceeded their aggregate byte bound"
@@ -653,7 +839,12 @@ class IdentityBoundReadSession:
             ):
                 raw.extend(chunk)
                 if len(raw) > max_bytes:
-                    raise ValueError(f"file exceeds the {max_bytes}-byte read limit")
+                    raise IdentityValidationFailure(
+                        f"file exceeds the {max_bytes}-byte read limit",
+                        phase="read",
+                        observation="size_limit_exceeded",
+                        entry=relative.as_posix(),
+                    )
                 if len(raw) > remaining:
                     raise IdentityReadBudgetExceeded(
                         "identity reads exceeded their aggregate byte bound"
@@ -743,16 +934,38 @@ def read_identity_bound_bytes(
                 pass
 
     assert opened is not None and after is not None
+    _revalidate_completed_read(lexical_root, relative, opened, after)
+    return bytes(raw)
+
+
+def _revalidate_completed_read(
+    root: Path,
+    relative: Path,
+    opened: os.stat_result,
+    after: os.stat_result,
+) -> None:
+    """Refuse a read the path no longer confirms, saying only what was observed.
+
+    A different identity, or a link, reparse point or alias now on the path,
+    is an observed change. A component that could not be inspected is not:
+    the read is refused just the same, without claiming a change (#588).
+    """
+
     if _identity_stat(opened) != _identity_stat(after):
         raise ValueError("file changed while it was read")
-    issue = inspect_lexical_path_identity(lexical_root, relative)
+    issue = inspect_lexical_path_identity(root, relative)
     try:
-        current_metadata = (lexical_root / relative).lstat()
-    except OSError as exc:
+        current = (root / relative).lstat()
+    except FileNotFoundError as exc:
         raise ValueError("path changed while it was read") from exc
-    if issue is not None or _identity_stat(opened) != _identity_stat(current_metadata):
+    except OSError as exc:
+        raise ValueError("path could not be inspected after it was read") from exc
+    if _identity_stat(opened) != _identity_stat(current) or (
+        issue is not None and issue.kind != "inspection_error"
+    ):
         raise ValueError("path changed identity while it was read")
-    return bytes(raw)
+    if issue is not None:
+        raise ValueError("path could not be inspected after it was read")
 
 
 def read_identity_bound_text(
@@ -813,12 +1026,7 @@ def _read_identity_bound_bytes_portable(
         after = os.fstat(descriptor)
     finally:
         os.close(descriptor)
-    if _identity_stat(opened) != _identity_stat(after):
-        raise ValueError("file changed while it was read")
-    issue = inspect_lexical_path_identity(root, relative)
-    current = path.lstat()
-    if issue is not None or _identity_stat(opened) != _identity_stat(current):
-        raise ValueError("path changed identity while it was read")
+    _revalidate_completed_read(root, relative, opened, after)
     return bytes(raw)
 
 
@@ -990,6 +1198,64 @@ def configured_input_trust_root(context: object, path: str) -> tuple[str, str] |
     return None
 
 
+def manifest_policy_pack_paths(
+    manifests: Iterable[AgentsShipgateManifest | None],
+    *,
+    repository_root: Path,
+    config_relative: Path,
+) -> tuple[str, ...]:
+    """The in-repository files the ``manifests`` bind as policy packs (#1075, #1128).
+
+    Each ``checks.policy_packs[].path`` is the gate's policy wherever it lives:
+    ``**/policies/**`` does not reach the ``vendor/shipgate-policies/
+    org-release.yaml`` that ``docs/organization.md`` recommends. A path
+    resolves as the scan resolves it, against the directory of the manifest at
+    ``config_relative`` (relative to ``repository_root``), and lexically:
+    ``.`` and ``..`` collapse and no link is followed. A path outside the
+    repository is the operator's, and an empty one names nothing.
+
+    ``manifests`` are the versions of the manifest at ``config_relative`` a
+    change is judged against, such as the base's and the head's; ``None``
+    stands for one that is absent or did not validate, and declares nothing.
+
+    This is the one resolution: ``verify`` classifies these files as the
+    ``policy`` trust root, and ``check`` routes an edit to one to a human.
+    Repository-relative POSIX paths, in declaration order, each once.
+    """
+
+    manifest_dir = repository_root / config_relative.parent
+    paths: dict[str, None] = {}
+    for manifest in manifests:
+        if manifest is None:
+            continue
+        for pack in manifest.checks.policy_packs:
+            if not pack.path.strip():
+                continue
+            lexical = Path(os.path.normpath(os.fspath(manifest_dir / pack.path)))
+            try:
+                relative = lexical.relative_to(repository_root)
+            except ValueError:
+                continue
+            if relative.parts:
+                paths.setdefault(relative.as_posix(), None)
+    return tuple(paths)
+
+
+def is_manifest_policy_pack(path: str, packs: Collection[str]) -> bool:
+    """Whether a changed path is one of ``packs``, as verify matches inputs.
+
+    Both sides are normalized and ASCII case variants match, exactly as
+    :func:`configured_input_trust_root` matches the paths a verify run was
+    pointed at, so ``check`` and ``verify`` cannot disagree on which changed
+    file is a declared pack.
+    """
+
+    candidate = _normalized(path).casefold()
+    return bool(candidate) and any(
+        _normalized(pack).casefold() == candidate for pack in packs
+    )
+
+
 def is_context_configured_manifest(context: object, path: str) -> bool:
     """Match a changed path against the best identity carried by a scan."""
 
@@ -1086,6 +1352,7 @@ __all__ = [
     "IdentityBoundReadSession",
     "IdentityReadBudget",
     "IdentityReadBudgetExceeded",
+    "IdentityValidationFailure",
     "PROTECTED_FILE_EDITS",
     "PathIdentityIssue",
     "configured_input_trust_root",
@@ -1093,7 +1360,9 @@ __all__ = [
     "inspect_lexical_path_identity",
     "is_context_configured_manifest",
     "is_configured_manifest",
+    "is_manifest_policy_pack",
     "is_portable_repo_path",
+    "manifest_policy_pack_paths",
     "read_absolute_identity_bound_text",
     "read_identity_bound_bytes",
     "read_identity_bound_text",

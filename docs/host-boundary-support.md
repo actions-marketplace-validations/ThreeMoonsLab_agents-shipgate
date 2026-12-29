@@ -13,6 +13,12 @@ not a host-coverage selector.
 Repository scope is deterministic and is the default for `check`, verification,
 and `audit --host`.
 
+Use `shipgate diff --base <ref> --head <ref>` to compare two committed
+snapshots. Host mode uses the selected head's merge base with the base ref
+and reads the scoped host inputs from both Git trees. This gives large
+checkouts a committed comparison when the working-tree inventory exceeds
+its limits. The usual invocation without `--head` compares the working tree.
+
 | Adapter | Status | Repository surfaces | Static semantics |
 |---|---|---|---|
 | OpenShell | static inventory | root/nested `.shipgate/openshell.json` selecting arbitrary repository policy files | [Pinned policy schema 1 inventory](openshell-support.md), authored/effective-snapshot roles, explicit/defaulted fields and named read limits; runtime enforcement and freshness remain unverified |
@@ -20,7 +26,7 @@ and `audit --host`.
 | Claude Code | first-class | `.claude/settings.json`, `.claude/settings.local.json`, `.mcp.json` (the root one, a Claude Code plugin's, and a nested one nothing else selects), `CLAUDE.md`, Claude skills | permission modes/rules, sandbox/network, additional paths, MCP restrictions, plugins and their marketplaces (`extraKnownMarketplaces`), hooks, [settings it runs as commands and endpoint, trust and loader `env` entries](#claude-code-commands-and-env) |
 | Cursor | first-class | `.cursor/cli.json`, `.cursor/mcp.json`, `.cursor/rules/**` | Shell/Read/Write rules, MCP declarations, instruction trust roots |
 | VS Code MCP | first-class | `.vscode/mcp.json` | MCP servers; `sandbox` and per-server `sandboxEnabled`; `${input:…}` references by name, never value; `envFile` recorded as a limit; other top-level keys partial |
-| Shared/GitHub | first-class | `AGENTS.md`, Shipgate policies/state, skills, `.github/workflows/*` | instruction/gate weakening, workflow permissions and triggers (the event context apart from job token scopes), reusable-call permission ceilings and the permissions of same-repository called workflows, remote step action references, named secret sources passed to reusable workflows, agent launches (documented agent action inputs, `run:` steps that are one plain `claude -p` / `codex exec` command, `run:` steps that mention an agent CLI in shell this audit does not parse, named as a limit) and `actions/checkout` refs |
+| Shared/GitHub | first-class | `AGENTS.md`, Shipgate policies/state, skills, `.github/workflows/*.yml` and `*.yaml` (an `AGENTS.md` or `CLAUDE.md` in that directory is an instruction file, #1110) | instruction/gate weakening, workflow permissions and triggers (the event context apart from job token scopes), reusable-call permission ceilings and the permissions of same-repository called workflows, remote step action references, named secret sources passed to reusable workflows, agent launches (documented agent action inputs, `run:` steps that are one plain `claude -p` / `codex exec` command, `run:` steps that mention an agent CLI in shell this audit does not parse, named as a limit) and `actions/checkout` refs |
 
 A registered adapter reports `complete`, `not_applicable`, `partial`, or
 `experimental` coverage. A relevant malformed, unreadable, binary, oversized,
@@ -35,9 +41,49 @@ unchanged between the compared sides (#822); any change to either keeps it a
 blocking limit, as before. A dangling link, a link that leaves the repository,
 or a directory link outside the boundary paths refuses the whole comparison, even
 when no host file sits behind it (#688). That refusal is deliberate (#659),
-and it caused every widening the 1.0 host-config measurement missed.
+and it caused every widening the 1.0 host-config measurement missed. One
+exception (#1004): a directory link outside the boundary paths, such as
+`.happy/terraform/envs/dev/modules -> ../../modules`, is named as an unchanged
+`unreadable` limit, and the rest compared, when Git proves it unchanged
+without following it. On both sides it is the same mode `120000` entry and
+link text, naming in one hop a directory inside the repository that does not
+hold the link, whose Git tree object is the same and holds no link or
+submodule; a working tree's copy is read entry by entry, untracked and ignored
+files included, except what is untracked beneath a name the walk never enters
+(`__pycache__`, `node_modules`, `.venv` and the like). A directory several
+links name is examined once. One directory may hold 10,000 files, and each
+comparison examines up to 20,000 files and performs up to 1,024 Git lookups
+across all its links. When a bound is reached, the link retains its limit
+and reports the reason. A link where a host reads agent configuration keeps its
+blocking limit however unchanged, so configuration cannot be moved behind a
+link: one named like a configuration file (`AGENTS.md`, `pkg/CLAUDE.md`), one
+at, under or above `.claude`, `.codex`, `.cursor`, `.vscode`, `.shipgate`,
+`.agents`, `.agents-shipgate`, `.github` or `policies` at the repository root
+(a nested `docs/.cursor` or `docs/.vscode` is not one, as this entry reads
+neither there), one inside a `.claude`, `.codex`, `.github`, `.shipgate` or
+`.<name>-plugin` directory at any depth, and one whose directory holds a file
+that through the link would be one a host reads, all decided by the boundary
+registry's own patterns. Any change to the link or to what it names, and a
+dangling, external, escaping, looping or chained link, still refuses. A
+configured `verify` scans a committed tree — the base, and the head under
+`--head` as the Action runs it — with the links a checkout of that commit
+holds: a link that opens a file or directory inside the repository, such as
+`CLAUDE.md -> AGENTS.md` or `.claude/skills -> ../.agents/skills`, is recreated
+as that link instead of failing the tree. A reader that refuses links refuses
+it there too, and a read that follows it reaches only that commit's own files.
+A committed link that is absolute, leaves the repository, dangles, loops or
+passes more than eight links, a link this system cannot create, a link whose
+name collides with a directory's name or that sits in a directory whose name
+collides with a file or link name, as a case- or normalization-insensitive
+filesystem would fold them (on every platform), and on Windows any committed
+link, still refuse that tree before anything is compared (#688).
 Path classification is case-insensitive so protected files cannot evade review
-on macOS or Windows. Nested `.codex/**`, `.mcp.json`, and
+on macOS or Windows. A case variant is also read as its lower-case spelling:
+`.github/workflows/CI.YML` is parsed and evaluated as a workflow, and
+`.codex/CONFIG.TOML` as the Codex config (#1143). Only a `.yml` or `.yaml`
+directly in the root `.github/workflows/` is a workflow, for `check` as for
+the comparison: a `policies/*.shipgate.yaml` pack is not, whatever keys it
+holds. Nested `.codex/**`, `.mcp.json`, and
 `.github/workflows/**` copies remain protected for repository-wide drift and
 trust-root review, even when the host only loads the root copy. Which host a
 nested `.mcp.json` is reported under is decided by what selects it, below.
@@ -214,6 +260,8 @@ the changed inputs the candidate rules at the end of this section name (#821):
   [endpoint, trust and loader names](#claude-code-commands-and-env). Unlike
   the surfaces above, they are named: a change to one gives no row, but its
   coverage item names the key and the headline reads `Changed, not compared`.
+  Beside a row from the same file, the file's coverage line names it after
+  the row count (#1153).
   A change only to such an `env` entry's value is redacted, so it is named as
   a changed file with no key. One shaped as a command Claude Code runs is a
   blocking limit instead.
@@ -538,14 +586,19 @@ in canonical JSON:
 - its key names, numbers, booleans and `null`, so reordering keys compares
   as unchanged and adding a key is a change;
 - `<redacted>` for `env` and `headers` values (and codex's `http_headers` and
-  `env_http_headers`), `apiKeyHelper`, every other secret-named value and the
+  `env_http_headers`), secret-named values except the top-level
+  `apiKeyHelper` command in `settings`, and the
   word after a secret-named argument such as `--token`, as the host readers
   redact them, so rotating one compares as unchanged;
 - each other string as `<withheld:…>`, a short digest of what the host
   readers digest for it: the sanitized text, and a URL's query. Editing it is
   a `changed` row, and none of its text is published. So an MCP server's
   `args` — an `mcp-remote --header "Authorization: Bearer …"` included — and a
-  hook's command, matcher and type publish only digests;
+  hook's command, matcher and type publish only digests. A top-level
+  `settings.apiKeyHelper` command uses the same digest projection, with
+  credential-shaped arguments redacted before hashing. Saved baselines
+  that redacted the entire helper need to be regenerated before comparing
+  workflow drift;
 - except the strings a host reader publishes: a `permissions.allow`, `ask` or
   `deny` rule, and the value of a documented Claude Code setting
   (`defaultMode`, the switches in [the ratings table](#claude-code-setting-ratings),
@@ -1228,6 +1281,50 @@ The Claude Code settings in [the setting table](#claude-code-setting-ratings)
 are not unknown keys: `check` rates them by that table. A file that could not
 be parsed or resolved is `partial` and never authorizes publication.
 
+**A file the reader did not read is never judged more leniently than the
+same file read (#1154).** A host configuration past the 1 MiB per-file bound,
+nested more than 64 levels, not parseable, of a structure the reader cannot
+interpret (a Claude Code settings or hook file whose shape it refuses, a JSON
+file whose top level is not an object, an MCP server map that is not one), a
+hook file of an enabled plugin it does not open, or an OpenShell document it
+refuses is unread input; the size bound is not raised for a changed file. When the change edits that file,
+`verify` records it as a policy evidence gap (`unknown_policy_evidence`,
+`source_type: agent_boundary_input`, naming the unread side): `--ci-mode
+strict` exits `20` and the control is `human_review_required`, as `check`
+says for the same refs with `require_review` and `partial` coverage. The
+decision is `insufficient_evidence`, or `blocked` beside a blocker, or
+`review_required` when an active high or critical review item outranks the
+gap. A gap is not a finding, so `checks.ignore`, a baseline or a severity
+override cannot clear it. A base that does not parse is not judged against
+a readable head, so no row claims what the change added. Not counted as
+unread: a file the reader read whose content it does not model (an
+instruction file's structure, an unknown settings key, a workflow text it
+does not compare), a row that says only that the diff could not be turned
+back into text, and a manifest-declared policy pack (one that does not load
+stops the run). The gate's own boundary policies
+(`policies/*-boundary.shipgate.yaml`) are counted as unread too, and an
+unparseable unified or Codex policy also reads as its rules removed and
+blocks with `SHIP-CODEX-BOUNDARY-POLICY-WEAKENED`. A file git reports identical on both
+sides adds no gap: readable, it contributes no row, so its unread copy keeps
+the `SHIP-AGENT-BOUNDARY-INPUT-INCOMPLETE` review row and does not fail every
+pull request in the repository. `check --diff` is bound to no checkout, so it
+never reports `allow`, and its coverage is `unknown` (issue
+`boundary_diff_unbound`) where it read every file it was given.
+
+### Advisory pull requests without a manifest
+
+On a repository with recognized host configuration, `init --write --ci`
+installs the [host-only advisory workflow](../examples/github-actions/14-host-only-advisory-pr.yml).
+It leaves an existing workflow intact. `doctor --json` identifies the host
+route and reports the command to inspect the declared host configuration.
+
+Advisory `verify` reports `merge_verdict: unknown` and
+`can_merge_without_human: false` when the repository has no application
+release policy. For a comparable host change, `verify` carries the same
+human-review requirement as `check` on the same inputs. When the verifier
+routes to a local boundary check, follow `control.next_action` to evaluate
+those inputs. Strict verification requires a manifest with a release policy.
+
 ### Partial comparisons
 
 A plugin directory `diff` and `verify` could not compare no longer hides the
@@ -1283,7 +1380,8 @@ Independence is read off the reference graph, never off directory names. The
 comparison refuses as before when a limit is neither a bounded plugin
 reference, a withheld document nor unchanged (an unreadable settings file, an
 instruction file whose structure could not be established for any other
-reason, a link that is not read through),
+reason, a link that is not read through and not proven unchanged as #1004
+proves one),
 when a reference names a path outside its plugin, when the plugin is at the
 repository root, when its directory holds `.claude/settings.json` or
 `.claude/settings.local.json`, which decide every plugin hook's loading basis,
@@ -1301,8 +1399,10 @@ and `deny` rule, and `diff` (text and `--json`), `verify`'s
 `host_comparison`, `check` and `audit --host --drift` all read its answer
 (#918). It follows Claude Code's permissions page,
 <https://code.claude.com/docs/en/permissions> ("Wildcard patterns",
-"Tool name wildcards", "Read and Edit"), read 2026-10-06. A rule is compared
-only with rules of the same host, settings source and disposition; nothing is
+"Tool name wildcards", "Read and Edit"), read 2026-10-06, and "Manage
+permissions" and "WebFetch", read 2026-11-08. A rule is compared only with
+rules of the same host, settings source and disposition, except that a removed
+`ask` rule is also read against the source's `deny` list (below); nothing is
 paired by likeness, and a pair it cannot decide stays a widening.
 
 - **Spelling.** A trailing `:*` is a trailing ` *`, and `Bash(*)` is `Bash`, so
@@ -1364,6 +1464,59 @@ paired by likeness, and a pair it cannot decide stays a widening.
   with evidence kind `permission_deny_carved_out` for a deny list. Removing a
   carve-out restricts more and is never a removed denial; one added together
   with the rules it follows lifts nothing the base declared.
+- **Held restrictions.** "Rules are evaluated in order: deny, then ask, then
+  allow", so a removed `deny` rule that a `deny` rule the same source still
+  declares matches entirely, or a removed `ask` rule that a `deny` or `ask`
+  rule of that source matches entirely, lifts nothing (#1036). Replacing
+  `deny: Bash(git push *)` with `deny: Bash(git *)`, moving `Bash(git push *)`
+  from `ask` to `deny`, or replacing `deny: Read(./.env)` with a bare
+  `deny: Read` is a row and no widening, worded `removes this deny rule;
+  deny: Bash(git *), which this source still declares, matches everything it
+  matched, so no denial is removed` (`… so what needed confirmation is now
+  denied` for an ask rule a deny rule holds; `check`'s redacted rows name no
+  rule), and `check` raises no `SHIP-HOST-BOUNDARY-PERMISSION-DENY-REMOVED`.
+  "Matches entirely" is the same text, the same spelling or a decided cover,
+  and never a carve-out, a rule Claude Code never consults, a padded rule,
+  another tool's rule, or a rule a `!` rule of its own list could except paths
+  from. A deny rule replaced by an `ask` rule, a narrower deny, a cover the
+  model cannot decide (`Read(./secrets/**)` over `Read(./secrets/a.txt)`) and a
+  cover a carve-out of its list may reach each still lift a restriction. So
+  does a rule moved to another settings source: a cloud session reads
+  `.claude/settings.json` and not `.claude/settings.local.json`, and a session
+  started in a subdirectory reads the local file from the repository root and
+  the shared one from where it started
+  (<https://code.claude.com/docs/en/settings>, read 2026-11-08), so neither
+  file holds a rule everywhere the other did; user and managed settings are one
+  machine's.
+- **Every domain.** `WebFetch(domain:*)` "matches every domain" and is a
+  whole-tool rule: added, it is rated `high`, worded `matches every target of
+  this kind, without a prompt`, and raises the blocking
+  `SHIP-HOST-BOUNDARY-PERMISSION-WILDCARD-ALLOW`, as a bare `WebFetch` does
+  (#1036). It "isn't the same as a bare `WebFetch` rule": only the `domain:`
+  form adds its domain to the sandbox's allowed or denied domain list, so a
+  bare `WebFetch` and a `domain:` rule do not cover each other. `WebFetch` →
+  `WebFetch(domain:*)` is a widening, not a narrowing; an added
+  `WebFetch(domain:example.com)` beside an allowed bare `WebFetch` is new; and
+  `deny: WebFetch(domain:example.com)` → `deny: WebFetch` lifts a denial.
+  `domain:*` covers every other `domain:` rule. Any other domain wildcard is
+  undecided: outside a leading `*.` or a bare `*` "the wildcard matches only
+  the text between two dots", so `example.*` does not match
+  `example.evil.com`.
+- **A lifted restriction's severity.** Every deny and ask grant is rated
+  `low`, its own authority. A row that lifts one — a removed rule nothing
+  holds, or a carve-out that now excepts paths from a rule the base declared —
+  is rated by what the rule restricted, as an allow rule of the same text is (a
+  carve-out as the paths it excepts), and never below `medium` (#1036): a
+  removed `deny: Bash(*)` is `critical` and is read first, `deny: Read(./.env)`
+  is `medium`. An added restriction, and a removal that lifts nothing, stay
+  `low`. Severity orders the rows and moves no `expands`, signal or `check`
+  decision.
+- **Additional directories.** Each `additionalDirectories` entry is an
+  `additional_path` grant (`write`/`high`). Its row names the directory as the
+  reader publishes it (`../shared`, `~/notes`, or `<external-path:…>` for
+  another absolute path) and says `makes this directory a working directory:
+  the agent reads files in it without a prompt, and edits them as it edits the
+  project's` (#1036); every entry used to read `additional_path`.
 - **A URL in a rule.** Every route compares a rule as the settings reader
   publishes it (#922). A URL in it keeps its scheme, host and port, the `)` or
   shell separator after it, and the wildcard each part ends with (`/*`, `*`,
@@ -1402,9 +1555,15 @@ comment, `check`'s rows and `audit --host` name a change to one as a row:
   handler's is: the executable's name, a digest and a shape, never the text.
   A row reads `statusLine: curl sha256:… (runs curl, sh; 1 pipe)`; a changed
   command reads `apiKeyHelper command changed (k.sh sha256:… → curl sha256:…)`.
-  A script the command runs is not read, unlike a hook's
-  ([bounded script comparison](#hook-script-dependencies)): an edit only to
-  the script gives no row.
+  Host inventory and baseline `0.10` also record direct script dependencies
+  from repository settings using the [bounded script reader](#hook-script-dependencies).
+  For a launch from the repository root, a literal `./status.sh` names that
+  repository file. On POSIX, an absolute path inside the workspace also
+  establishes a direct reference. Changes to captured bytes produce a row on
+  the declaring setting, with no widening inferred. Coverage names unresolved
+  references such as interpreter wrappers that take a repository script. A
+  saved baseline created before script capture needs a fresh snapshot when a
+  current setting names a direct script.
 - **`env`** — an entry whose name sets where Claude Code, or a tool it starts,
   sends requests (any `*_BASE_URL`, an `OTEL_EXPORTER_OTLP_…ENDPOINT`,
   `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`), which TLS certificates
@@ -1453,6 +1612,21 @@ host-grant changes detected`. The same headline names, without keys, any
 other settings, MCP or hook file that changed with no row (an `env` value
 this entry does not model, a reordered rule, a plugin manifest's `hooks`
 reference). A workflow or instruction document keeps its own coverage line.
+When the same file also gives a row, its `compared` coverage item carries the
+same `detail` and its line names the keys after the row count:
+`.claude/settings.json (claude-code): compared; 1 row; changed, not compared
+(keys this entry does not compare: someFutureSetting)` (`not compared (…)`
+for a file only one side has). Such an item sorts with the changes no row
+describes, so the coverage cap does not count it away; the rows lead, so no
+`Changed, not compared` headline is printed (#1153). For a key neither reads
+that the head adds, or changes other than in a value this entry redacts,
+`check` names the same key as `unknown_host_config_key` evidence. It names
+none the head removes, and none on its own list of known settings, which holds
+some keys named here, such as `model` and `forceLoginMethod`. `check` also
+names `enabledPlugins` and `extraKnownMarketplaces` that way, which the
+comparison reads as plugin grants and shows as rows. The Cursor reader
+publishes no such keys, so a `.cursor/cli.json` key it does not compare is not
+named, with or without a row.
 
 **Command-shaped keys no reader models.** A top-level key no reader compares
 whose value is an object holding a string `command`, or a string under a key
@@ -1533,6 +1707,15 @@ its recommendation names the input to restore before rerunning. Read failures,
 directory inventory failures and final snapshot-validation failures remain
 distinct. A final validation failure means the read could not be confirmed as
 coherent; it does not by itself establish concurrent modification as the cause.
+When the reader typed that failure, the recovery also carries `entry`, the
+repository-relative entry it was checking, as a bounded, redacted label of the
+spelling the reader already held, and `observation`: `identity_mismatch`,
+`entries_changed`, `kind_changed` or `root_changed` when the reader saw that
+entry differ from what was read (an entry reported no longer there is
+`identity_mismatch`), or `inspection_unavailable` when it could not inspect the
+entry, which claims no change. `source` stays the read root, because
+the failure discards every read under it. Without a typed failure, neither field
+is present.
 Existing inventory issue kinds and control permissions are unchanged. Older
 snapshots without these private reader facts keep their generic recovery route.
 

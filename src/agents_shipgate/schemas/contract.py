@@ -30,9 +30,18 @@ from agents_shipgate.schemas.capability_attestation import (
     CAPABILITY_DELTA_ATTESTATION_SCHEMA_VERSION,
     CAPABILITY_DELTA_PREDICATE_TYPE,
 )
+from agents_shipgate.schemas.capability_attestation_v2 import (
+    CAPABILITY_DELTA_ATTESTATION_V2_SCHEMA_PATH,
+    CAPABILITY_DELTA_ATTESTATION_V2_SCHEMA_VERSION,
+    CAPABILITY_DELTA_PREDICATE_TYPE_V2,
+)
 from agents_shipgate.schemas.capability_payload import (
     CAPABILITY_PAYLOAD_SCHEMA_PATH,
     CAPABILITY_PAYLOAD_SCHEMA_VERSION,
+)
+from agents_shipgate.schemas.capability_payload_v2 import (
+    CAPABILITY_PAYLOAD_V2_SCHEMA_PATH,
+    CAPABILITY_PAYLOAD_V2_SCHEMA_VERSION,
 )
 from agents_shipgate.schemas.codex_boundary_result import (
     CODEX_BOUNDARY_RESULT_SCHEMA_VERSION,
@@ -41,6 +50,7 @@ from agents_shipgate.schemas.current_control import (
     CURRENT_CONTROL_SCHEMA_PATH,
     CURRENT_CONTROL_SCHEMA_VERSION,
 )
+from agents_shipgate.schemas.exit_codes import exit_code_policy
 from agents_shipgate.schemas.governance_benchmark import (
     GOVERNANCE_BENCHMARK_CATALOG_SCHEMA_VERSION,
     GOVERNANCE_BENCHMARK_RESULT_SCHEMA_VERSION,
@@ -263,7 +273,8 @@ from agents_shipgate.schemas.verify_run import VERIFY_RUN_SCHEMA_VERSION
 # no row value, row count, verifier or capability-diff schema; the field
 # difference reaches the text and ``review.changes[].change``.
 # ``MINIMUM_CONTROL_CONTRACT_VERSION`` stays at 21.
-# v42 stops an empty preflight plan from minting authority (#610). Through
+# v42, shipped in 1.3.0, stops an empty preflight plan from minting authority
+# (#610). Through
 # preflight 0.5 a plan that named nothing returned the shared ``complete``,
 # whose vector grants ``merge`` and ``report_complete``, with no verifier
 # identity behind it. Preflight 0.6 carries its own control union instead:
@@ -275,7 +286,35 @@ from agents_shipgate.schemas.verify_run import VERIFY_RUN_SCHEMA_VERSION
 # byte-identical, so ``MINIMUM_CONTROL_CONTRACT_VERSION`` stays at 21: a
 # reader that does not know ``planning_only`` cannot mistake it for
 # ``complete``, and it authorizes nothing either way.
-CONTRACT_VERSION: Literal["42"] = "42"
+#
+# v42 also publishes ``shipgate.capability_payload/v2`` and the
+# ``capability-delta/v2`` predicate (#1117): v1 plus each tool's
+# definition digests, so a rewritten tool description is a delta row. ``verify``
+# writes ``capability-delta-attestation.v2.json`` beside the unchanged v1 file,
+# and the contract names the v2 versions, schema paths, predicate type and
+# artifact in six fields beside v1's. Additive; nothing v1 names moves.
+#
+# v43 publishes exit code ``5`` in ``exit_code_policy`` (#1045). ``apply-patches``
+# has exited ``5`` when it refuses a requested write since before 1.0, but the
+# contract listed only ``0``, ``2``, ``3``, ``4``, ``6`` and ``20``, so a caller
+# built from it had no row for a real code. The map is now projected from the
+# one exit-code table in ``schemas.exit_codes``, which every other rendering is
+# tested against, and the ``20`` meaning names the advisory ``fail_on`` match it
+# left out. Additive: no exit code a command returns moves.
+# ``MINIMUM_CONTROL_CONTRACT_VERSION`` stays at 21.
+#
+# v43 also advertises verifier 0.22 (#1071), extended in place because v43 is
+# unreleased. Verifier 0.22 types the two stops #1023 added: a run with
+# neither ``--base`` nor ``--no-base`` whose detection finds no base
+# publishes ``base_status: base_unresolved`` instead of ``ref_missing``, so it
+# is no longer told from a missing named ref only by the ``base_unresolved``
+# token ``diff_status.detail`` begins with; the token stays for one cycle. A
+# change that removes the configured manifest publishes ``diff_status.reason:
+# manifest_removed`` instead of ``not_attempted``. Every route, permission,
+# headline and exit code is unchanged, and a 0.21 verifier reads as it was
+# published. If this ships after a tag that carries v43, it needs v44.
+# ``MINIMUM_CONTROL_CONTRACT_VERSION`` stays at 21.
+CONTRACT_VERSION: Literal["43"] = "43"
 MINIMUM_CONTROL_CONTRACT_VERSION: Literal["21"] = "21"
 GATING_SIGNAL: Literal["release_decision.decision"] = "release_decision.decision"
 AGENT_RESULT_SCHEMA_VERSION: Literal["agent_result_v3"] = "agent_result_v3"
@@ -442,14 +481,8 @@ AGENT_INTERFACE_OPERATIONS: tuple[str, ...] = (
     "verify_local",
     "verify_preview",
 )
-EXIT_CODE_POLICY: dict[str, str] = {
-    "0": "command completed; inspect JSON verdict fields for release state",
-    "2": "configuration or CLI flag error",
-    "3": "input parse or missing artifact error",
-    "4": "other or internal error",
-    "6": "baseline integrity failure",
-    "20": "strict-mode gate failure or opt-in governance failure",
-}
+#: Projected from the one exit-code table in ``schemas.exit_codes`` (#1045).
+EXIT_CODE_POLICY: dict[str, str] = exit_code_policy()
 MCP_TOOLS: tuple[str, ...] = (
     "shipgate.check",
     "shipgate.preflight",
@@ -566,6 +599,9 @@ ARTIFACTS: dict[str, str] = {
     "attestation": "agents-shipgate-reports/attestation.json",
     "capability_delta_attestation": (
         "agents-shipgate-reports/capability-delta-attestation.json"
+    ),
+    "capability_delta_attestation_v2": (
+        "agents-shipgate-reports/capability-delta-attestation.v2.json"
     ),
     "org_evidence_bundle": "agents-shipgate-reports/org-evidence-bundle.json",
     "host_grants": "agents-shipgate-reports/host-grants.json",
@@ -690,6 +726,12 @@ class ContractPayload(BaseModel):
     capability_delta_attestation_schema_path: str
     capability_delta_predicate_type: str
     capability_delta_attestation_artifact: str
+    capability_payload_v2_schema_version: str
+    capability_payload_v2_schema_path: str
+    capability_delta_attestation_v2_schema_version: str
+    capability_delta_attestation_v2_schema_path: str
+    capability_delta_predicate_type_v2: str
+    capability_delta_attestation_v2_artifact: str
     preflight_schema_version: str
     capability_standard_version: str
     governance_benchmark_catalog_schema_version: str
@@ -792,6 +834,18 @@ def build_contract_payload() -> ContractPayload:
         capability_delta_predicate_type=CAPABILITY_DELTA_PREDICATE_TYPE,
         capability_delta_attestation_artifact=ARTIFACTS[
             "capability_delta_attestation"
+        ],
+        capability_payload_v2_schema_version=CAPABILITY_PAYLOAD_V2_SCHEMA_VERSION,
+        capability_payload_v2_schema_path=CAPABILITY_PAYLOAD_V2_SCHEMA_PATH,
+        capability_delta_attestation_v2_schema_version=(
+            CAPABILITY_DELTA_ATTESTATION_V2_SCHEMA_VERSION
+        ),
+        capability_delta_attestation_v2_schema_path=(
+            CAPABILITY_DELTA_ATTESTATION_V2_SCHEMA_PATH
+        ),
+        capability_delta_predicate_type_v2=CAPABILITY_DELTA_PREDICATE_TYPE_V2,
+        capability_delta_attestation_v2_artifact=ARTIFACTS[
+            "capability_delta_attestation_v2"
         ],
         preflight_schema_version=PREFLIGHT_SCHEMA_VERSION,
         capability_standard_version=CAPABILITY_STANDARD_VERSION,

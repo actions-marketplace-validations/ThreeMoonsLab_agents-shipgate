@@ -26,14 +26,25 @@ from pydantic import ValidationError
 from agents_shipgate import __version__
 from agents_shipgate.cli.agent_mode import emit_agent_mode_error_action
 from agents_shipgate.config.loader import load_manifest
-from agents_shipgate.core.errors import InputParseError
-from agents_shipgate.core.verification_identity import validate_receipt_artifacts
+from agents_shipgate.core.errors import ConfigError, InputParseError, format_validation_error
+from agents_shipgate.core.pr_approval import (
+    APPROVAL_SOURCE,
+    ApprovalEvaluation,
+    ReviewsError,
+    evaluate_pull_request_reviews,
+)
+from agents_shipgate.core.verification_identity import (
+    read_regular_file_beneath,
+    sha256_bytes,
+    validate_receipt_artifacts,
+)
 from agents_shipgate.schemas.attestation import (
     ATTESTATION_SCHEMA_VERSION,
     ReleaseAttestationV1,
 )
 from agents_shipgate.schemas.diagnostics import NextAction
 from agents_shipgate.schemas.verification_identity import (
+    VerificationPlan,
     VerificationReceipt,
     requires_verification_receipt,
 )
@@ -41,6 +52,10 @@ from agents_shipgate.schemas.verification_identity import (
 #: The receipt identities an attestation and an org evidence bundle carry.
 #: Each one is copied from a receipt only after it validates.
 RECEIPT_IDENTITY_FIELDS = ("request_id", "receipt_id", "decision_id", "artifact_set_id")
+
+#: The reviews API returns at most 100 reviews a page; a file far past what
+#: any pull request accumulates is not one.
+_MAX_REVIEWS_BYTES = 10 * 1024 * 1024
 
 
 def _attest_command(
@@ -113,6 +128,19 @@ def _attest_command(
         "--ci-context",
         help="Optional CI context provider. Supported: github-actions.",
     ),
+    reviews: Path | None = typer.Option(
+        None,
+        "--reviews",
+        help=(
+            "JSON array from GitHub's pull request reviews API "
+            "(GET /repos/{owner}/{repo}/pulls/{number}/reviews), fetched by the "
+            "workflow. Records who approved the commit verify evaluated, which "
+            "must be the pull request's head, in `approval`. Requires "
+            "--ci-context github-actions on a pull request event. The "
+            "file must be outside the repository (for example under "
+            "$RUNNER_TEMP), so the change under review cannot supply it."
+        ),
+    ),
     json_output: bool = typer.Option(
         False,
         "--json",
@@ -131,19 +159,15 @@ def _attest_command(
     except InputParseError as exc:
         typer.echo(f"Input parsing error: {exc}", err=True)
         raise typer.Exit(3) from exc
-    report = _load_sibling_report(source, verifier)
-    verify_run_path = _resolve_verify_run_path(source, verifier, explicit=verify_run)
-    verify_run_payload = _load_optional_json_object(verify_run_path)
-    verify_run_sha256 = (
-        hashlib.sha256(verify_run_path.read_bytes()).hexdigest()
-        if verify_run_path is not None and verify_run_path.is_file()
-        else None
-    )
     receipt_path = source.with_name("verification-receipt.json")
     try:
         receipt = load_verified_receipt(verifier, receipt_path, root=source.parent)
+        report = load_attested_report(source.parent, receipt)
     except (ValueError, OSError) as exc:
         raise receipt_failure(receipt_path, exc) from exc
+    verify_run_payload, verify_run_sha256 = _load_attestation_run(
+        source, verifier, explicit=verify_run, receipt=receipt,
+    )
     receipt_payload = receipt.model_dump(mode="json") if receipt is not None else None
     receipt_sha256 = (
         hashlib.sha256(receipt_path.read_bytes()).hexdigest() if receipt is not None else None
@@ -169,6 +193,17 @@ def _attest_command(
         },
         ci_context=ci_context,
     )
+    approval = (
+        _approval_from_reviews(
+            reviews,
+            source=source,
+            ci_context=ci_context,
+            head_sha=run_context.get("head_sha"),
+            receipt=receipt,
+        )
+        if reviews is not None
+        else None
+    )
     payload = build_attestation_payload(
         verifier,
         source=source,
@@ -180,6 +215,7 @@ def _attest_command(
         verification_receipt_sha256=receipt_sha256,
         org_context=org_context,
         run_context=run_context,
+        approval=approval,
     )
     rendered_payload = ReleaseAttestationV1.model_validate(payload).model_dump(mode="json")
     rendered = json.dumps(rendered_payload, indent=2, sort_keys=True) + "\n"
@@ -191,6 +227,242 @@ def _attest_command(
         typer.echo(rendered.rstrip())
     else:
         typer.echo(f"Wrote attestation to {out}")
+
+
+def _approval_from_reviews(
+    reviews: Path,
+    *,
+    source: Path,
+    ci_context: str | None,
+    head_sha: str | None,
+    receipt: VerificationReceipt | None,
+) -> dict[str, Any]:
+    """Evaluate the workflow-supplied reviews file, or exit 3 naming why not.
+
+    The approval's authenticity comes from the host: the reviews are read
+    from a file the workflow wrote outside the repository, about the pull
+    request the event payload names. A file inside the repository could be
+    written by the change it would approve, so it is refused.
+
+    What the approval is of comes from the verify run: the reviews are
+    evaluated against the commit the receipt's plan says was verified, and
+    only when that commit is the pull request's head. A synthetic merge
+    commit, another revision's artifacts, or uncommitted changes on top of
+    the head would otherwise carry an approval of content nobody reviewed.
+    """
+
+    if ci_context != "github-actions":
+        raise _reviews_failure(
+            "--reviews needs --ci-context github-actions: the pull request, its "
+            "author and its head commit come from the workflow's event payload"
+        )
+    event = _github_event_payload()
+    pr = event.get("pull_request") if isinstance(event.get("pull_request"), dict) else None
+    repository = _clean_str(os.environ.get("GITHUB_REPOSITORY"))
+    pr_number = _github_event_pr(event)
+    user = pr.get("user") if pr is not None and isinstance(pr.get("user"), dict) else {}
+    pr_author = _clean_str(user.get("login"))
+    event_head = _github_run_context(event).get("head_sha") if pr is not None else None
+    missing = [
+        name
+        for name, value in (
+            ("GITHUB_REPOSITORY", repository),
+            ("pull_request.number", pr_number),
+            ("pull_request.user.login", pr_author),
+            ("pull_request.head.sha", event_head),
+        )
+        if value is None
+    ]
+    if missing:
+        raise _reviews_failure(
+            "--reviews needs a pull request event; the workflow context lacks "
+            + ", ".join(missing)
+        )
+    assert event_head is not None
+    try:
+        verified_head = verified_head_commit(receipt, root=source.parent)
+    except ValueError as exc:
+        raise _reviews_failure(str(exc), why=_VERIFY_THE_HEAD) from exc
+    if event_head.lower() != verified_head:
+        raise _reviews_failure(
+            f"verify evaluated commit {verified_head}, but the pull request's head is "
+            f"{event_head}; the reviews approve the head, so verify that commit",
+            why=_VERIFY_THE_HEAD,
+        )
+    if head_sha is not None and head_sha.lower() != verified_head:
+        raise _reviews_failure(
+            f"--head-sha {head_sha} is not the commit verify evaluated ({verified_head})",
+            why=_VERIFY_THE_HEAD,
+        )
+    inside = _inside_repository(reviews, source=source)
+    if inside is not None:
+        raise _reviews_failure(
+            f"{reviews} is inside the repository at {inside}; the change under "
+            "review could write it. Write the reviews file outside the checkout, "
+            "for example under $RUNNER_TEMP"
+        )
+    try:
+        if not reviews.is_file():
+            raise _reviews_failure(f"{reviews} is not a readable file")
+        if reviews.stat().st_size > _MAX_REVIEWS_BYTES:
+            raise _reviews_failure(f"{reviews} is larger than {_MAX_REVIEWS_BYTES} bytes")
+        raw = reviews.read_bytes()
+    except OSError as exc:
+        raise _reviews_failure(f"{reviews} could not be read: {exc}") from exc
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise _reviews_failure(f"{reviews} is not valid JSON") from exc
+    assert repository is not None and pr_number is not None and pr_author is not None
+    try:
+        evaluation = evaluate_pull_request_reviews(
+            data,
+            repository=repository,
+            pr_number=pr_number,
+            pr_author=pr_author,
+            head_sha=verified_head,
+        )
+    except ReviewsError as exc:
+        raise _reviews_failure(f"{reviews}: {exc}") from exc
+    return _approval_block(evaluation, source_sha256=hashlib.sha256(raw).hexdigest())
+
+
+_VERIFY_THE_HEAD = (
+    "Check out the pull request's head commit and verify it "
+    "(--head ${{ github.event.pull_request.head.sha }}), from a clean checkout, "
+    "into the directory --from names; then rerun attest --reviews."
+)
+
+
+def verified_head_commit(receipt: VerificationReceipt | None, *, root: Path) -> str:
+    """The commit the receipt-bound verify run evaluated, or a ValueError.
+
+    ``load_verified_receipt`` has validated the receipt's closure, its plan
+    included. The plan is read again here only from bytes that hash to what
+    the receipt binds, so it is the plan that was validated.
+    """
+
+    if receipt is None:
+        raise ValueError(
+            "Recording approval needs the verification receipt of the verify run beside "
+            "verifier.json because its plan identifies the verified commit"
+        )
+    ref = receipt.artifact_manifest.artifacts.get("verification_plan_json")
+    if ref is None:  # pragma: no cover - validate_receipt_artifacts requires it
+        raise ValueError("the verification receipt binds no verification plan")
+    path = Path(ref.path)
+    try:
+        raw = (path if path.is_absolute() else root / path).read_bytes()
+    except OSError as exc:
+        raise ValueError(f"the verification plan could not be read: {exc}") from exc
+    if sha256_bytes(raw) != ref.sha256:
+        raise ValueError("the verification plan changed after its receipt was validated")
+    try:
+        plan = VerificationPlan.model_validate_json(raw)
+    except ValidationError as exc:
+        raise ValueError(
+            format_validation_error(exc, label="the verification plan is invalid")
+        ) from exc
+    if plan.subject.subject_id != receipt.subject_id:  # pragma: no cover - validated
+        raise ValueError("the verification plan is not the receipt's")
+    git = plan.subject.git
+    if git.worktree_overlay_sha256 is not None or plan.inputs.options.get(
+        "worktree_overlay_paths"
+    ):
+        raise ValueError(
+            "verify evaluated uncommitted working-tree changes on top of "
+            f"{git.head_commit_sha}; approval requires a committed head"
+        )
+    if git.head_commit_sha is None:
+        raise ValueError("the verify run names no head commit, so no review can be bound to it")
+    return git.head_commit_sha
+
+
+def _approval_block(evaluation: ApprovalEvaluation, *, source_sha256: str) -> dict[str, Any]:
+    return {
+        "status": evaluation.status,
+        "source": APPROVAL_SOURCE,
+        "source_sha256": source_sha256,
+        "pr_number": evaluation.pr_number,
+        "pr_author": evaluation.pr_author,
+        "head_sha": evaluation.head_sha,
+        "approvers": [
+            {
+                "login": item.login,
+                "review_id": item.review_id,
+                "submitted_at": item.submitted_at,
+                "commit_id": item.commit_id,
+                "on_head": item.on_head,
+            }
+            for item in evaluation.approvers
+        ],
+        "changes_requested_by": list(evaluation.changes_requested_by),
+        "ignored_approvals": [
+            {"login": item.login, "review_id": item.review_id, "reason": item.reason}
+            for item in evaluation.ignored_approvals
+        ],
+    }
+
+
+def _inside_repository(path: Path, *, source: Path) -> Path | None:
+    """The repository root ``path`` (or the file it links to) lies in, if any.
+
+    Roots are the Git work trees around the current directory and around
+    ``verifier.json``, and ``GITHUB_WORKSPACE`` when it is set. Both the path
+    as given and its resolved target are checked: a link committed in the
+    repository is as writable by the change as a file.
+    """
+
+    roots: list[Path] = []
+    for start in (Path.cwd(), source.parent):
+        root = _enclosing_git_root(start)
+        if root is not None:
+            roots.append(root)
+    workspace = os.environ.get("GITHUB_WORKSPACE")
+    if workspace:
+        roots.append(Path(workspace).resolve())
+    candidates = [Path(os.path.abspath(path))]
+    try:
+        candidates.append(path.resolve(strict=False))
+    except OSError:  # pragma: no cover - resolve loops are reported by is_file
+        pass
+    for root in roots:
+        for candidate in candidates:
+            if candidate == root or root in candidate.parents:
+                return root
+    return None
+
+
+def _enclosing_git_root(start: Path) -> Path | None:
+    try:
+        current = start.resolve()
+    except OSError:  # pragma: no cover
+        return None
+    for directory in (current, *current.parents):
+        if (directory / ".git").exists():
+            return directory
+    return None
+
+
+def _reviews_failure(detail: str, *, why: str | None = None) -> typer.Exit:
+    message = f"Reviews error: {detail}"
+    typer.echo(message, err=True)
+    emit_agent_mode_error_action(
+        "input_parse_error",
+        message=message,
+        exit_code=3,
+        action=NextAction(
+            kind="review",
+            why=why
+            or (
+                "Fetch the pull request's reviews in the workflow into a file "
+                "outside the repository and pass it with --reviews on a pull "
+                "request event, or attest without --reviews."
+            ),
+            expects="A reviews file this command can evaluate for the attested pull request.",
+        ),
+    )
+    return typer.Exit(3)
 
 
 def load_verified_receipt(
@@ -279,13 +551,14 @@ def build_attestation_payload(
     verification_receipt_sha256: str | None = None,
     org_context: dict[str, Any] | None = None,
     run_context: dict[str, Any] | None = None,
+    approval: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Project a verify run onto a deterministic attestation dict.
 
-    ``report`` (the sibling ``report.json``) is optional: when present it adds
-    the declared ``human_ack`` state and a policy-snapshot hash; when absent the
-    attestation degrades gracefully (``human_ack.satisfied`` is ``null`` and
-    ``policy_snapshot_sha256`` is ``null``).
+    If passing a report, use the result of :func:`load_attested_report` with
+    the same verified receipt. It supplies the declared ``human_ack`` state
+    and policy snapshot. Unknown acknowledgement and policy evidence use
+    ``null``.
     """
     verifier_version = verifier.get("verifier_schema_version")
     if verifier_version in {"0.1", "0.2", "0.3"}:
@@ -299,9 +572,19 @@ def build_attestation_payload(
     human_review = _obj(_obj(verifier.get("control")).get("human_review"))
     if not human_review:
         human_review = _obj(verifier.get("human_review"))
-    report = report or {}
     verify_run = verify_run or {}
     verification_receipt = verification_receipt or {}
+    bound_artifacts = _obj(_obj(verification_receipt.get("artifact_manifest")).get("artifacts"))
+    report_ref = _obj(bound_artifacts.get("report_json"))
+    if not report_ref:
+        report = None
+    report = report or {}
+    artifact_hashes = _artifact_hashes(
+        {key: value for key, value in artifacts.items() if key != "report_json"},
+        base_dir=source.parent,
+    )
+    if report_digest := _clean_str(report_ref.get("sha256")):
+        artifact_hashes["report_json"] = report_digest.removeprefix("sha256:")
     human_ack = _obj(report.get("human_ack"))
     effective_policy = report.get("effective_policy")
     org_context = _clean_org_context(org_context or {})
@@ -361,11 +644,12 @@ def build_attestation_payload(
             "outstanding": _str_list(human_ack.get("outstanding")),
             "acks": _human_ack_entries(human_ack.get("acks")),
         },
+        "approval": approval or {"status": "not_supplied"},
         "policy_snapshot_sha256": (
             _canonical_sha256(effective_policy) if effective_policy is not None else None
         ),
         "policy_packs": _verify_run_policy_packs(verify_run),
-        "artifact_sha256": _artifact_hashes(artifacts, base_dir=source.parent),
+        "artifact_sha256": artifact_hashes,
     }
 
 
@@ -374,48 +658,93 @@ def _load_json_object(path: Path, label: str) -> dict[str, Any]:
         data = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError as exc:
         raise InputParseError(f"{label} not found: {path}") from exc
-    except json.JSONDecodeError as exc:
+    except (ValueError, RecursionError) as exc:
         raise InputParseError(f"{label} is not valid JSON: {path}") from exc
+    except OSError as exc:
+        raise InputParseError(f"Could not read {label} at {path}: {exc}") from exc
     if not isinstance(data, dict):
         raise InputParseError(f"{label} must contain an object: {path}")
     return data
 
 
-def _load_sibling_report(source: Path, verifier: dict[str, Any]) -> dict[str, Any] | None:
-    """Best-effort read of the report.json beside verifier.json (or named in its
-    artifacts map). Absence or a parse error is fine — enrichment is optional."""
-    artifacts = _obj(verifier.get("artifacts"))
-    name = Path(str(artifacts.get("report_json", "report.json"))).name or "report.json"
-    candidate = source.parent / name
-    if not candidate.is_file():
+def load_attested_report(
+    root: Path, receipt: VerificationReceipt | None
+) -> dict[str, Any] | None:
+    """Read the exact report named by a receipt that has already validated."""
+
+    ref = receipt.artifact_manifest.artifacts.get("report_json") if receipt is not None else None
+    if ref is None:
         return None
-    try:
-        return _load_json_object(candidate, "report.json")
-    except InputParseError:
-        return None
+    if os.open in os.supports_dir_fd:
+        data = read_regular_file_beneath(root, ref.path, max_size=ref.size_bytes, label="attested report")
+    else:
+        # Platforms without dir_fd still hash and parse the same bounded bytes.
+        with (root / ref.path).open("rb") as stream:
+            data = stream.read(ref.size_bytes + 1)
+    if len(data) != ref.size_bytes or sha256_bytes(data) != ref.sha256:
+        raise ValueError("report.json does not match the terminal verification receipt")
+    report = json.loads(data)
+    if not isinstance(report, dict):
+        raise ValueError("receipt-bound report.json must contain an object")
+    return report
 
 
-def _resolve_verify_run_path(
+def _load_attestation_run(
     source: Path,
     verifier: dict[str, Any],
     *,
     explicit: Path | None,
-) -> Path | None:
+    receipt: VerificationReceipt | None,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Read one run, checking the consumed fields and any receipt binding."""
+
+    binding = receipt.artifact_manifest.artifacts["verify_run_json"] if receipt else None
     if explicit is not None:
-        return explicit
-    artifacts = _obj(verifier.get("artifacts"))
-    name = Path(str(artifacts.get("verify_run_json", "verify-run.json"))).name
-    candidate = source.parent / (name or "verify-run.json")
-    return candidate if candidate.is_file() else None
+        path = explicit
+    elif binding is not None:
+        path = source.parent / binding.path
+    else:
+        artifacts = _obj(verifier.get("artifacts"))
+        name = Path(str(artifacts.get("verify_run_json", "verify-run.json"))).name
+        path = source.parent / (name or "verify-run.json")
 
-
-def _load_optional_json_object(path: Path | None) -> dict[str, Any] | None:
-    if path is None or not path.is_file():
-        return None
     try:
-        return _load_json_object(path, path.name)
-    except InputParseError:
-        return None
+        if binding is not None and explicit is None and os.open in os.supports_dir_fd:
+            raw = read_regular_file_beneath(
+                source.parent, binding.path, max_size=binding.size_bytes, label="attested verify run"
+            )
+        else:
+            if not path.is_file():
+                raise OSError("expected a readable regular file")
+            with path.open("rb") as stream:
+                raw = stream.read(binding.size_bytes + 1) if binding is not None else stream.read()
+        digest = hashlib.sha256(raw).hexdigest()
+        if binding is not None and (
+            binding.sha256 != f"sha256:{digest}" or binding.size_bytes != len(raw)
+        ):
+            raise ValueError("does not match verify-run.json bound by the verification receipt")
+        payload = json.loads(raw)
+        if not isinstance(payload, dict):
+            raise ValueError("expected one JSON object")
+        run_id = payload.get("run_id")
+        if not isinstance(run_id, str) or not run_id.strip():
+            raise ValueError("expected a non-empty verification run ID")
+        for inputs in (payload.get("inputs"), _obj(payload.get("plan")).get("inputs")):
+            if inputs is None:
+                continue
+            if not isinstance(inputs, dict):
+                raise ValueError("expected verification run inputs to be an object")
+            policy_packs = inputs.get("policy_packs")
+            if policy_packs is not None and (
+                not isinstance(policy_packs, list)
+                or any(not isinstance(pack, dict) for pack in policy_packs)
+            ):
+                raise ValueError("expected policy_packs to be an array of objects")
+    except (OSError, ValueError, RecursionError) as exc:
+        if explicit is not None or receipt is not None:
+            raise InputParseError(f"Could not read verify-run.json at {path}: {exc}") from exc
+        return None, None
+    return payload, digest
 
 
 def _context_from_inputs(
@@ -427,12 +756,12 @@ def _context_from_inputs(
 ) -> tuple[dict[str, str | None], dict[str, str | None]]:
     context: dict[str, str | None] = {}
     run_context: dict[str, str | None] = {}
-    if config is not None and config.is_file():
+    if config is not None:
         try:
             manifest = load_manifest(config)
-        except Exception:
-            manifest = None
-        if manifest is not None and manifest.organization is not None:
+        except (ConfigError, InputParseError, UnicodeError, RecursionError) as exc:
+            raise InputParseError(f"Could not use --config {config}: {exc}") from exc
+        if manifest.organization is not None:
             context.update(
                 {
                     "org_id": manifest.organization.id,
@@ -593,6 +922,7 @@ def _capability_lock_binding(
             "semantic_capability_set_hash": None,
             "evidence_set_hash": None,
             "source_set_hash": None,
+            "definition_set_hash": None,
             "capability_count": None,
         }
     payload = _load_optional_json(candidate)
@@ -607,6 +937,7 @@ def _capability_lock_binding(
         "semantic_capability_set_hash": hashes.get("semantic_capability_set_hash"),
         "evidence_set_hash": hashes.get("evidence_set_hash"),
         "source_set_hash": hashes.get("source_set_hash"),
+        "definition_set_hash": hashes.get("definition_set_hash"),
         "capability_count": summary.get("capability_count"),
     }
 
@@ -653,6 +984,7 @@ def _capability_diff_summary(value: Any) -> dict[str, int] | None:
         "changed": int(value.get("changed", 0) or 0),
         "evidence_changed": int(value.get("evidence_changed", 0) or 0),
         "unchanged": int(value.get("unchanged", 0) or 0),
+        "definition_changed": int(value.get("definition_changed", 0) or 0),
     }
 
 
@@ -750,7 +1082,9 @@ __all__ = [
     "ATTESTATION_SCHEMA_VERSION",
     "RECEIPT_IDENTITY_FIELDS",
     "build_attestation_payload",
+    "load_attested_report",
     "load_verified_receipt",
     "receipt_error_message",
     "receipt_failure",
+    "verified_head_commit",
 ]

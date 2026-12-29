@@ -74,6 +74,7 @@ from agents_shipgate.published_release import (
 from agents_shipgate.schemas.contract import (
     MERGE_VERDICTS,
     RELEASE_DECISIONS,
+    build_contract_payload,
 )
 
 # One definition of the shapes an adopter's machine has to resolve. #506 owns
@@ -112,6 +113,7 @@ CLAIMS = frozenset(
         "executable_pin",
         "contract_floor",
         "report_schema_pin",
+        "agent_schema_pin",
     }
 )
 
@@ -139,6 +141,7 @@ class Surface:
 #: file* happens to contain. `test_every_claim_names_a_test_that_exists` resolves
 #: names in either module.
 _ADOPTER_PINS = "tests/test_adopter_pins_resolve.py"
+_OWNER_APPROVAL_TESTS = "integrations/owner-approval/tests/test_verifier.py"
 
 _PIN = (
     "test_executable_pin_resolves_in_a_published_channel",
@@ -154,8 +157,16 @@ _VOCABULARY = ("test_surface_enumerations_match_the_engine_vocabulary",)
 #: validates their `report.json` against the file these name, so a stale one
 #: sends them to a schema the engine does not produce.
 _REPORT_SCHEMA = ("test_surface_names_the_current_report_schema",)
+_AGENT_SCHEMA = ("test_surface_names_the_current_agent_schemas",)
 
 SURFACES: tuple[Surface, ...] = (
+    Surface(
+        "owner_approval",
+        ("integrations/owner-approval",),
+        {"contract_floor": (
+            f"{_OWNER_APPROVAL_TESTS}::test_real_engine_and_receipt_validation_on_clean_checkout",
+        )},
+    ),
     Surface(
         "human_review_decision",
         ("docs/human-review-decision.md",),
@@ -180,6 +191,7 @@ SURFACES: tuple[Surface, ...] = (
         "application_diff",
         (
             "src/agents_shipgate/cli/application_diff.py",
+            "src/agents_shipgate/cli/application_caveats.py",
             "src/agents_shipgate/cli/application_scope.py",
             "src/agents_shipgate/cli/application_summary.py",
             "src/agents_shipgate/inputs/tool_reach.py",
@@ -214,6 +226,19 @@ SURFACES: tuple[Surface, ...] = (
         # does not: no row, status, gap or exit code moves, and it is left out
         # of the benchmark's `answer_id`, so it adds no claim either
         # (`tests/test_application_summary.py`).
+        # Its optional `read_same` (#1146) claims, per agent, that each named
+        # binding's compared meaning was read from what is bound and is equal
+        # on both sides, and that its only doubts are whether the agent holds
+        # it or which file an import search reaches; such a binding is no row
+        # and the answer stays `partial`. A row's `doubts` names why equal
+        # sides are no such reading. Both are the comparator's own equality
+        # and its readers' doubt kinds, not an engine verdict, release or
+        # merge answer, so neither is one of the claims checked here
+        # (`tests/test_application_read_same.py`).
+        # A row whose every reason is a whole-program doubt states its change
+        # with those reasons as `caveats` (#1147, D1); the reasons are the
+        # readers' own, moved from `uncertainty`, and keep the answer
+        # `partial`, so they add no claim (`tests/test_application_observed_rows.py`).
         {},
     ),
     Surface(
@@ -287,6 +312,12 @@ SURFACES: tuple[Surface, ...] = (
         # answer and adds no claim; `tests/test_linked_unchanged_limits.py`
         # holds diff, verify, the PR comment and `check` to it, including the
         # shared plugin-reference limits `check` leaves out by the same proof.
+        # Naming an unchanged in-tree directory link the reader leaves unread
+        # (#1004) rests on Git identity facts too (the link's blob, the tree
+        # object it names) and on the boundary registry's own patterns for
+        # where a host reads configuration, so it restates no engine answer
+        # and adds no claim; `tests/test_unchanged_link_limits.py` holds
+        # diff, verify, the PR comment and `check` to it.
         # A hook row's inline-allow note (#826) renders the display-only
         # `inline_allow` the engine published on a Claude Code `PreToolUse`
         # handler, left out of grant equality, the inventory digests and saved
@@ -353,6 +384,13 @@ SURFACES: tuple[Surface, ...] = (
         # `expansion_signals` are built, and the row reads them back, so it
         # adds no claim; `tests/test_actions_token_scope.py` holds diff,
         # verify, check, the control envelope and drift to the same row.
+        # Placing a widened workflow change outside every agent job (#1011)
+        # is the engine's `workflow_widening_outside_agent_jobs`, computed
+        # beside those signals; the row's `why` clause and `diff`'s split
+        # count read it back and move no `expands`, direction, severity,
+        # signal or gate, so they add no claim;
+        # `tests/test_workflow_job_scoped_widening.py` holds diff, verify,
+        # check, drift and the Stop hook to the same row.
         # An MCP row's launch-source note (#825) renders the display-only
         # `launch_source` pin the engine published on the grant, left out of
         # grant equality, the inventory digests and saved baselines, so it
@@ -389,13 +427,22 @@ SURFACES: tuple[Surface, ...] = (
         # reader published (#922), a URL in it redacted there with its
         # delimiters, trailing wildcard and a digest kept, so it restates no
         # answer; `tests/test_permission_rule_url_redaction.py` holds every
-        # route to two rows for two rules that publish alike.
+        # route to two rows for two rules that publish alike. A removed deny
+        # or ask rule a rule of its source still holds, and the severity of a
+        # row that lifts one, are the same model's and the engine's
+        # `lifted_restriction_risk` (#1036), so they add no claim either;
+        # `tests/test_host_diff_permission_direction.py` holds the routes to
+        # one answer.
         {},
     ),
     Surface(
         "zero_install_detector",
         ("tools/shipgate-detect.py",),
-        {"agent_project_verdict": ("test_detector_verdict_matches_cli",)},
+        {
+            "agent_project_verdict": ("test_detector_verdict_matches_cli",),
+            # Its docstring tells a reader which ref to fetch it from (#1032).
+            "executable_pin": ("test_every_detector_fetch_names_the_published_release",),
+        },
     ),
     Surface(
         "emitted_ci_workflow",
@@ -425,6 +472,7 @@ SURFACES: tuple[Surface, ...] = (
             "contract_floor": _FLOOR,
             "release_decision_vocabulary": _VOCABULARY,
             "placeholder_ownership": _OWNERSHIP,
+            "agent_schema_pin": _AGENT_SCHEMA,
             "report_schema_pin": _REPORT_SCHEMA,
         },
     ),
@@ -436,6 +484,7 @@ SURFACES: tuple[Surface, ...] = (
             "contract_floor": _FLOOR,
             "release_decision_vocabulary": _VOCABULARY,
             "placeholder_ownership": _OWNERSHIP,
+            "agent_schema_pin": _AGENT_SCHEMA,
             "report_schema_pin": _REPORT_SCHEMA,
         },
     ),
@@ -457,6 +506,7 @@ SURFACES: tuple[Surface, ...] = (
             ),
             "release_decision_vocabulary": _VOCABULARY,
             "placeholder_ownership": _OWNERSHIP,
+            "agent_schema_pin": _AGENT_SCHEMA,
             "report_schema_pin": _REPORT_SCHEMA,
         },
     ),
@@ -472,7 +522,11 @@ SURFACES: tuple[Surface, ...] = (
     Surface(
         "examples",
         ("examples",),
-        {"executable_pin": _PIN, "merge_verdict_vocabulary": _VOCABULARY},
+        {
+            "executable_pin": _PIN,
+            "merge_verdict_vocabulary": _VOCABULARY,
+            "agent_schema_pin": _AGENT_SCHEMA,
+        },
     ),
     Surface("policies", ("policies",), {}),
     Surface(
@@ -524,6 +578,7 @@ SURFACES: tuple[Surface, ...] = (
         {
             "executable_pin": ("test_executable_pin_resolves_in_a_published_channel",),
             "placeholder_ownership": _OWNERSHIP,
+            "agent_schema_pin": _AGENT_SCHEMA,
             "report_schema_pin": _REPORT_SCHEMA,
         },
     ),
@@ -725,7 +780,8 @@ def _defined_test_names() -> set[str]:
     """
 
     names = set(_test_names_in(Path(__file__)))
-    for relpath in {_ADOPTER_PINS, "tests/test_release_source.py", "tests/test_packaging.py"}:
+    for relpath in {_ADOPTER_PINS, _OWNER_APPROVAL_TESTS,
+                    "tests/test_release_source.py", "tests/test_packaging.py"}:
         module = REPO_ROOT / relpath
         assert module.is_file(), f"registry names tests in {relpath}, which is gone"
         names |= {f"{relpath}::{name}" for name in _test_names_in(module)}
@@ -1253,6 +1309,53 @@ def _alternation(pattern: re.Pattern[str]) -> set[str]:
     match = re.search(r"\(([a-z_|]+)\)", pattern.pattern)
     assert match, f"not a simple alternation: {pattern.pattern!r}"
     return set(match.group(1).split("|"))
+
+
+def _assert_current_agent_schema_references(paths: list[Path]) -> None:
+    contract = build_contract_payload()
+    versions = (
+        (r"shipgate\.agent_boundary_result/v\d+", contract.agent_boundary_result_schema_version),
+        (
+            r"agent-boundary-result-schema\.v\d+\.json",
+            Path(contract.agent_boundary_result_schema_path).name,
+        ),
+        (r'verifier_schema_version["\`]?\s*:\s*["\`]?(\d+\.\d+)', contract.verifier_schema_version),
+        (r"verifier-schema\.v(\d+\.\d+)\.json", contract.verifier_schema_version),
+    )
+    found = False
+    errors = []
+    for path in paths:
+        text = path.read_text(encoding="utf-8")
+        for pattern, current in versions:
+            values = set(re.findall(pattern, text))
+            found |= bool(values)
+            errors.extend(
+                f"{path.relative_to(REPO_ROOT)} names {value!r}, expected {current!r}"
+                for value in sorted(values - {current})
+            )
+    assert found, "No agent schema references found in this surface"
+    assert not errors, "\n".join(errors)
+
+
+@pytest.mark.parametrize(
+    "surface",
+    [surface for surface in SURFACES if "agent_schema_pin" in surface.claims],
+    ids=lambda surface: surface.id,
+)
+def test_surface_names_the_current_agent_schemas(surface: Surface) -> None:
+    _assert_current_agent_schema_references(
+        _surface_files(surface, (".md", ".txt", ".mdc", ".json"))
+    )
+
+
+def test_repository_agent_mirrors_name_the_current_agent_schemas() -> None:
+    prefixes = (".agents/skills/", ".claude/commands/", ".claude/skills/")
+    _assert_current_agent_schema_references([
+        REPO_ROOT / path
+        for path in _tracked_files()
+        if path in {"llms.txt", "llms-full.txt"}
+        or (path.startswith(prefixes) and path.endswith(".md"))
+    ])
 
 
 _REPORT_SCHEMA_FILE = re.compile(r"report-schema\.v(\d+\.\d+)\.json")
@@ -2185,6 +2288,95 @@ def test_every_pre_commit_example_rev_names_the_published_release():
         f"pre-commit examples name a ref other than the published release "
         f"{expected}: {offenders}. pre-commit clones this tag; move it with "
         "the other pins (docs/release-runbook.md step 8)."
+    )
+
+
+#: The files that fetched the zero-install detector from `main` when #1032 was
+#: filed. The sweep below is repo-wide; this only keeps it from going vacuous
+#: if every one of them were reworded away from the URL.
+_DETECTOR_FETCH_FILES = (
+    ".cursorrules",
+    ".well-known/agents-shipgate.json",
+    "README.md",
+    "docs/ai-search-summary.md",
+    "docs/quickstart.md",
+    "docs/zero-install.md",
+    "llms.txt",
+    "tools/shipgate-detect.py",
+)
+
+
+def _detector_fetch_refs() -> dict[str, list[str]]:
+    """Every tracked file that fetches the detector by URL, and the refs it names.
+
+    Repository-wide rather than per registered surface: `llms.txt`,
+    `.cursorrules` and `.well-known` are not registered surfaces and still tell
+    a reader, or an agent, which detector to run. The changelogs are history.
+    """
+
+    [(_label, pattern, _why)] = [
+        shape for shape in PIN_SHAPES if shape[0] == "detector fetch ref"
+    ]
+    found: dict[str, list[str]] = {}
+    for rel in _tracked_files():
+        if rel == "CHANGELOG.md" or rel.startswith("docs/changelog/"):
+            continue
+        try:
+            text = (REPO_ROOT / rel).read_text(encoding="utf-8")
+        except (UnicodeDecodeError, OSError):
+            continue
+        refs = [match.group(1) for match in pattern.finditer(text)]
+        if refs:
+            found[rel] = refs
+    return found
+
+
+def test_every_detector_fetch_names_the_published_release():
+    """The detector a page fetches is the one from the release it installs (#1032).
+
+    `main` served a detector ahead of the published CLI, and the two disagreed
+    on `.shipgate/openshell.json`. Step 8 of the release runbook needs no list
+    of these: this fails once per file until each moves with the release.
+    """
+
+    found = _detector_fetch_refs()
+    missing = [rel for rel in _DETECTOR_FETCH_FILES if rel not in found]
+    assert not missing, (
+        f"{missing} no longer fetch the detector by a URL this sweep can see; the "
+        "sweep over them is vacuous. Update _DETECTOR_FETCH_FILES if the command moved."
+    )
+    expected = _expected("detector fetch ref")
+    offenders = [
+        f"{rel}: {ref!r}"
+        for rel, refs in sorted(found.items())
+        for ref in refs
+        if ref != expected
+    ]
+    assert not offenders, (
+        f"zero-install detector URLs name a ref other than the published release "
+        f"{expected}: {offenders}. Move them with the other pins "
+        "(docs/release-runbook.md step 8)."
+    )
+
+
+def test_pin_scanner_catches_a_detector_fetched_from_another_ref():
+    """Negative control for the detector URL shape."""
+
+    url = "https://raw.githubusercontent.com/ThreeMoonsLab/agents-shipgate/{}/tools/shipgate-detect.py"
+    current = f"v{LATEST_PUBLISHED_VERSION}"
+    assert unresolvable_pins(f"curl -sSL {url.format('main')} \\") == [
+        ("detector fetch ref", "main")
+    ]
+    assert unresolvable_pins(f'"zero_install_detector_url": "{url.format("v1.0.0")}"') == [
+        ("detector fetch ref", "v1.0.0")
+    ]
+    assert not unresolvable_pins(f"`curl -sSL {url.format(current)} | python3 - --json`")
+    # Another file at `main`, or another project's detector, is not this pin.
+    assert not unresolvable_pins(
+        "https://raw.githubusercontent.com/ThreeMoonsLab/agents-shipgate/main/docs/triggers.json"
+    )
+    assert not unresolvable_pins(
+        "https://raw.githubusercontent.com/example/other/main/tools/shipgate-detect.py"
     )
 
 

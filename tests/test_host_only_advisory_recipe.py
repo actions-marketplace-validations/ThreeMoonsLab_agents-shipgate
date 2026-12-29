@@ -118,14 +118,112 @@ def test_the_recipe_is_advisory_minimal_and_pinned() -> None:
     assert not (REPO_ROOT / "examples/github-actions/shipgate.yaml").exists()
 
 
+def test_host_only_init_installs_the_exercised_recipe_and_doctor_routes_to_host_review(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from typer.testing import CliRunner
+
+    from agents_shipgate.cli.main import app
+
+    settings = tmp_path / ".claude" / "settings.json"
+    settings.parent.mkdir()
+    settings.write_text(_BASE_SETTINGS, encoding="utf-8")
+    runner = CliRunner()
+    init = ["init", "--workspace", str(tmp_path), "--write", "--ci", "--json"]
+    output_path = tmp_path / ".github/workflows/agents-shipgate.yml"
+
+    first = runner.invoke(app, init)
+    assert first.exit_code == 0, first.output
+    first_payload = json.loads(first.stdout)
+    assert first_payload["manifest_status"] == "not_applicable_host_review"
+    assert first_payload["workflow"]["status"] == "written"
+    assert Path(first_payload["workflow"]["path"]) == output_path.resolve()
+    assert output_path.read_bytes() == RECIPE.read_bytes()
+    assert not (tmp_path / "shipgate.yaml").exists()
+
+    again = runner.invoke(app, init)
+    assert again.exit_code == 0, again.output
+    assert json.loads(again.stdout)["workflow"]["status"] == "skipped_existing_target"
+    assert output_path.read_bytes() == RECIPE.read_bytes()
+
+    doctor = ["doctor", "--workspace", str(tmp_path), "--json"]
+    result = runner.invoke(app, doctor)
+    assert result.exit_code == 0, result.output
+    inspected = json.loads(result.stdout)
+    assert inspected["manifest_status"] == "not_applicable_host_review"
+    assert inspected["control"]["decision_source"] == "setup"
+    assert "audit --host" in inspected["control"]["next_action"]["command"]
+    assert not any(inspected["control"]["permissions"].values())
+
+    explicit = runner.invoke(app, [*doctor, "--config", "shipgate.yaml"])
+    assert explicit.exit_code == 2, explicit.output
+
+    monkeypatch.chdir(tmp_path)
+    default = runner.invoke(app, ["doctor", "--json"])
+    assert default.exit_code == 0, default.output
+    assert json.loads(default.stdout)["control"] == inspected["control"]
+
+
+@pytest.mark.parametrize("relative_dir", [".github", ".github/workflows"])
+def test_host_only_workflow_requires_plain_repository_directories(
+    tmp_path: Path, relative_dir: str,
+) -> None:
+    from agents_shipgate.cli.discovery.ci_workflow import write_ci_workflow
+    from agents_shipgate.core.errors import ConfigError
+
+    linked_directory = tmp_path / relative_dir
+    linked_directory.parent.mkdir(parents=True, exist_ok=True)
+    other_directory = tmp_path / "other"
+    other_directory.mkdir()
+    try:
+        linked_directory.symlink_to(other_directory, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("directory symlinks are unavailable")
+
+    with pytest.raises(ConfigError, match="symbolic link"):
+        write_ci_workflow(tmp_path, host_only=True)
+
+    assert not list(other_directory.iterdir())
+
+
+def test_host_only_workflow_keeps_a_file_created_while_loading_the_recipe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from agents_shipgate.cli.discovery import ci_workflow
+
+    target = tmp_path / ci_workflow.WORKFLOW_RELATIVE_PATH
+    existing = b"# workflow from a concurrent writer\n"
+
+    def load_recipe(relative_path: str) -> Path:
+        assert relative_path == "_meta/host-only-advisory.yml"
+        target.parent.mkdir(parents=True)
+        target.write_bytes(existing)
+        return RECIPE
+
+    monkeypatch.setattr(ci_workflow, "packaged_path", load_recipe)
+
+    result = ci_workflow.write_ci_workflow(tmp_path, host_only=True)
+
+    assert result.status == "skipped_existing_target"
+    assert target.read_bytes() == existing
+
+
 def test_the_pinned_version_installs_from_the_index_not_the_pr() -> None:
     """With `shipgate_version` set, the Action installs that release by name.
 
     `-P` keeps the PR's checkout off sys.path while pip runs; the behaviour is
-    executed in `tests/test_action_engine_install.py`.
+    executed in `tests/test_action_engine_install.py`, which also runs each
+    route: the hash-locked runtime, then `agents-shipgate==<version>` with
+    `--no-deps` (#1032).
     """
     install = _named_step("Install Agents Shipgate")
-    assert 'python -P -m pip install "agents-shipgate==${SHIPGATE_VERSION}"' in install["run"]
+    assert install["env"]["SHIPGATE_VERSION"] == "${{ inputs.shipgate_version }}"
+    assert '"${GITHUB_ACTION_PATH}/scripts/install_action_engine.py"' in install["run"]
+    installer = (REPO_ROOT / "scripts/install_action_engine.py").read_text(encoding="utf-8")
+    assert (
+        '_pip(python, "install", "--no-deps", "--no-warn-script-location", '
+        'f"{DISTRIBUTION}=={exact}")'
+    ) in installer
 
 
 def test_the_comment_is_updated_in_place_and_falls_back_to_the_summary() -> None:
@@ -225,17 +323,37 @@ def _run_step(name: str, clone: Path, tmp_path: Path, github: dict[str, str]) ->
     """Execute one of action.yml's bash steps with the recipe's inputs."""
     inputs = _inputs()
     step = _named_step(name)
+    bin_dir = _bin_dir(tmp_path)
+    # What the setup-python and install steps hand later steps on a runner:
+    # the interpreter and the console-script directory, by path.
+    outputs = {
+        "python.outputs.python-path": str(bin_dir / "python"),
+        "install.outputs.python": str(bin_dir / "python"),
+        "install.outputs.bin": str(bin_dir),
+    }
+    github_output = tmp_path / "github-output"
+    if github_output.is_file():
+        scan_outputs = dict(line.split("=", 1) for line in github_output.read_text().splitlines()
+                            if "=" in line)
+        outputs["scan.outputs.exit_code"] = scan_outputs.get("exit_code", "")
 
     def expand(value: str) -> str:
         def replace(match: re.Match[str]) -> str:
             scope, key = match.group(1), match.group(2)
+            if scope == "steps":
+                return outputs[key]
             return inputs[key] if scope == "inputs" else github[key]
-        return re.sub(r"\$\{\{\s*(inputs|github)\.(\w+)\s*\}\}", replace, value)
+        return re.sub(
+            r"\$\{\{\s*(inputs|github|steps)\.((?:python|install|scan)\.outputs\.[\w-]+|\w+)\s*\}\}",
+            replace,
+            value,
+        )
 
     env = _clean_env()
     env.update({key: expand(str(value)) for key, value in step.get("env", {}).items()})
+    # Nothing goes on PATH: `update-environment: false` leaves the runner's
+    # PATH alone, so every step must reach its interpreter and CLI by path.
     env.update({
-        "PATH": f"{_bin_dir(tmp_path)}{os.pathsep}{env.get('PATH', '')}",
         "PYTHONPATH": str(REPO_ROOT / "src"),
         "GITHUB_ACTION_PATH": str(REPO_ROOT),
         "GITHUB_WORKSPACE": str(clone),
@@ -258,13 +376,18 @@ def _run_action(clone: Path, tmp_path: Path, *, base_ref: str = "main") -> Actio
     exit_code = re.findall(r"^exit_code=(\d+)$", (tmp_path / "github-output").read_text(), re.M)
     assert len(exit_code) == 1, (tmp_path / "github-output").read_text()
 
-    # Both run under `always()`; annotations also need the default input on.
-    assert _named_step("Extract Agents Shipgate outputs")["if"] == "${{ always() && steps.scan.outputs.execution_mode == 'manifest' }}"
+    assert "report_directory_ready=true" in (tmp_path / "github-output").read_text()
+    assert _named_step("Extract Agents Shipgate outputs")["if"] == (
+        "${{ always() && steps.scan.outputs.execution_mode == 'manifest' "
+        "&& steps.scan.outputs.report_directory_ready == 'true' }}"
+    )
     assert _inputs()["application"] == "false"
     assert _inputs()["check_annotations"] == "true"
-    for name in ("Extract Agents Shipgate outputs", "Emit Agents Shipgate annotations"):
-        step = _run_step(name, clone, tmp_path, github)
-        assert step.returncode == 0, f"{name}:\n{step.stdout}{step.stderr}"
+    extract = _run_step("Extract Agents Shipgate outputs", clone, tmp_path, github)
+    assert extract.returncode == 0, extract.stdout + extract.stderr
+    if "evidence=validated" in (tmp_path / "github-output").read_text():
+        annotations = _run_step("Emit Agents Shipgate annotations", clone, tmp_path, github)
+        assert annotations.returncode == 0, annotations.stdout + annotations.stderr
 
     reports = clone / _inputs()["output_dir"]
     verifier_path, comment_path = reports / "verifier.json", reports / "pr-comment.md"

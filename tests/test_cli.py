@@ -366,6 +366,12 @@ def test_cli_contract_json_outputs_runtime_contract():
         "capability_delta_attestation_schema_path",
         "capability_delta_predicate_type",
         "capability_delta_attestation_artifact",
+        "capability_payload_v2_schema_version",
+        "capability_payload_v2_schema_path",
+        "capability_delta_attestation_v2_schema_version",
+        "capability_delta_attestation_v2_schema_path",
+        "capability_delta_predicate_type_v2",
+        "capability_delta_attestation_v2_artifact",
         "preflight_schema_version",
         "capability_standard_version",
         "governance_benchmark_catalog_schema_version",
@@ -464,6 +470,12 @@ def test_cli_contract_json_outputs_runtime_contract():
         "capability_delta_attestation_artifact": ARTIFACTS[
             "capability_delta_attestation"
         ],
+        "capability_payload_v2_schema_version": "shipgate.capability_payload/v2",
+        "capability_payload_v2_schema_path": "docs/capability-payload-schema.v2.json",
+        "capability_delta_attestation_v2_schema_version": "shipgate.capability_delta_attestation/v2",
+        "capability_delta_attestation_v2_schema_path": "docs/capability-delta-attestation-schema.v2.json",
+        "capability_delta_predicate_type_v2": "https://threemoonslab.com/agents-shipgate/capability-delta/v2",
+        "capability_delta_attestation_v2_artifact": "agents-shipgate-reports/capability-delta-attestation.v2.json",
         "preflight_schema_version": PREFLIGHT_SCHEMA_VERSION,
         "capability_standard_version": CAPABILITY_STANDARD_VERSION,
         "governance_benchmark_catalog_schema_version": (
@@ -672,6 +684,35 @@ def test_cli_help_hides_niche_commands_but_keeps_them_invokable():
         assert re.search(rf"\b{re.escape(name)}\b", output), output
 
 
+def test_every_root_command_and_group_has_help_text():
+    """`--help-all` lists every command with a description, groups included.
+
+    `verification` and `authorization` once rendered as bare names (#1056).
+    """
+    root = get_command(app)
+    ctx = typer.Context(root)
+    helpless = [
+        name
+        for name in root.list_commands(ctx)
+        if not root.get_command(ctx, name).get_short_help_str(limit=200).strip()
+    ]
+    assert helpless == []
+
+    result = runner.invoke(app, ["--help-all"], terminal_width=160)
+    assert result.exit_code == 0, result.output
+    rows = re.findall(r"^│ ([a-z][a-z-]*) +(\S?)", _plain_cli_output(result.output), re.M)
+    assert {"verification", "authorization"} <= {name for name, _ in rows}
+    assert [name for name, first_char in rows if not first_char or first_char == "│"] == []
+
+
+def test_diff_help_describes_both_comparison_modes():
+    result = runner.invoke(app, ["diff", "--help"], terminal_width=120)
+    assert result.exit_code == 0, result.output
+    help_text = " ".join(_plain_cli_output(result.output).replace("│", " ").split())
+    assert "Review changed coding-agent grants or application-agent wiring." in help_text
+    assert "application mode uses HEAD." in help_text
+
+
 def test_cli_tool_surface_summary_detects_no_changes():
     from agents_shipgate.cli._helpers import _tool_surface_diff_has_changes
 
@@ -779,7 +820,7 @@ def test_cli_explain_json_returns_full_metadata():
         assert key in payload
 
 
-def test_cli_findings_json_reports_no_heuristic_policy_findings(tmp_path):
+def test_cli_findings_json_reports_only_heuristic_advisories(tmp_path):
     run_scan(
         config_path=Path("samples/support_refund_agent/shipgate.yaml"),
         output_dir=tmp_path,
@@ -807,14 +848,22 @@ def test_cli_findings_json_reports_no_heuristic_policy_findings(tmp_path):
         "regex_heuristic",
     ]
     assert payload["filters"]["include_suppressed"] is False
-    assert payload["summary"]["matched_findings"] == 0
     assert "suppressed_omitted" in payload["summary"]
     assert "suppressed_excluded" not in payload["summary"]
-    assert payload["summary"]["by_provenance_kind"]["keyword_heuristic"] == 0
-    assert payload["findings"] == []
+    # The only heuristic findings are the prohibited-action word matches,
+    # published as non-blocking advisories (#1055 Option A, #1035); every
+    # other heuristic policy match stays an evidence gap.
+    assert payload["summary"]["matched_findings"] == len(payload["findings"]) > 0
+    assert payload["summary"]["by_provenance_kind"]["keyword_heuristic"] == len(
+        payload["findings"]
+    )
+    assert {finding["check_id"] for finding in payload["findings"]} == {
+        "SHIP-SCOPE-PROHIBITED-TOOL-PRESENT"
+    }
+    assert all(finding["agent_action"] == "informational" for finding in payload["findings"])
 
 
-def test_cli_findings_text_excludes_heuristic_policy_gaps(tmp_path):
+def test_cli_findings_text_lists_heuristic_advisories_not_gaps(tmp_path):
     run_scan(
         config_path=Path("samples/support_refund_agent/shipgate.yaml"),
         output_dir=tmp_path,
@@ -838,7 +887,11 @@ def test_cli_findings_text_excludes_heuristic_policy_gaps(tmp_path):
     assert "Scope: active findings only" in result.output
     assert "Provenance counts:" in result.output
     assert "keyword_heuristic:" in result.output
-    assert "No findings matched." in result.output
+    # Only the advisory prohibited-action matches (#1035); no policy gap is
+    # rendered as a finding.
+    assert "SHIP-SCOPE-PROHIBITED-TOOL-PRESENT" in result.output
+    assert "No findings matched." not in result.output
+    assert "Policy applicability is supported only by heuristic evidence" not in result.output
 
 
 def test_cli_findings_invalid_provenance_kind_exits_three(tmp_path):

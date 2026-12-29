@@ -13,8 +13,10 @@ import json
 import re
 from pathlib import Path
 
+from agents_shipgate import __version__
 from agents_shipgate.cli.discovery.agent_instructions.renderers import (
     CLAUDE_CODE_SKILL_PRIOR_RENDER_SHA256,
+    CLAUDE_COMMAND_PRIOR_RENDER_SHA256,
     CODEX_SKILL_PRIOR_RENDER_SHA256,
     render_agents_md,
     render_claude_code_skill_bundle_text,
@@ -30,6 +32,8 @@ from agents_shipgate.cli.discovery.agent_instructions.renderers import (
 from agents_shipgate.cli.discovery.agent_instructions.renderers._shared import (
     CI_POINTER_PARAGRAPH,
 )
+from agents_shipgate.schemas.agent_boundary import AGENT_BOUNDARY_RESULT_SCHEMA_VERSION
+from agents_shipgate.schemas.verifier import VerifierArtifact
 from harness.adoption import overlay as overlay_mod
 
 ALL_RENDERERS = {
@@ -43,24 +47,27 @@ ALL_RENDERERS = {
     "pr-template": render_pr_template,
 }
 REPO_ROOT = Path(__file__).resolve().parent.parent
+#: A fully spelled boundary-result schema version, the form an agent would
+#: compare ``schema_version`` against or pick a schema file by.
+BOUNDARY_RESULT_SCHEMA_TOKEN = re.compile(r"shipgate\.agent_boundary_result/v\d+")
 EXPECTED_CLAUDE_CODE_SKILL_RENDER_SHA256 = {
-    ".claude/skills/agents-shipgate/SKILL.md": "c474cec05fdba44430a0c42857fc7b761e5aa84791b1c64042aebdcb3bac86e3",
-    ".claude/skills/agents-shipgate/ci-recipes/advisory-pr-comment.yml": "d9c1184c8c8f5c69550bee640653a30583fea5d6c5f1b6c09fd95213a656d211",
-    ".claude/skills/agents-shipgate/prompts/add-shipgate-to-repo.md": "ff8794b6b6dfe34b43fed4f6cc7e5e0046f6581c4ec39e1dfa6f1c35d952e190",
-    ".claude/skills/agents-shipgate/prompts/decide-shipgate-relevance.md": "f51855fd93728585fe3a74adf0e7e19029b9cafbdb6377c390ee6d878df22de4",
+    ".claude/skills/agents-shipgate/SKILL.md": "7d467053498a5e419e1d5d2b366031a33266b2accb6804052704a08f17f69587",
+    ".claude/skills/agents-shipgate/ci-recipes/advisory-pr-comment.yml": "4003fee3f7034504a90e7fee571bd224fbcfe2ddb63e122f38ff40407d0616d5",
+    ".claude/skills/agents-shipgate/prompts/add-shipgate-to-repo.md": "c93c4e412b3d2d63f258df5d517e6ff0f5f64302f39ba70420ad927299e2beeb",
+    ".claude/skills/agents-shipgate/prompts/decide-shipgate-relevance.md": "ab4c162dd2543a66638145f437a5a74c9166253f5d7a310cc8293cb5ccb0c54c",
     ".claude/skills/agents-shipgate/prompts/explain-finding-to-user.md": "18031ed870b3c937a2996173820639ef441afe0a45e8171f16468826cd389829",
     ".claude/skills/agents-shipgate/prompts/fix-top-finding.md": "1956133a2d1003326e471f8ecab7b781e655dc9c33fbd2d1d681711f9ac0f08c",
     ".claude/skills/agents-shipgate/prompts/recommend-fixes.md": "162aa2fb96066535425d9cf86a247a6782b8ec7cc661a18b42dbedf394779475",
-    ".claude/skills/agents-shipgate/prompts/stabilize-strict-mode.md": "658098dc571594a37ff721d4873998d02d51fbe9ec94f3e37382617c077e717e",
+    ".claude/skills/agents-shipgate/prompts/stabilize-strict-mode.md": "e7267024201a073a7d0b8a7eecb9504fcbcc058883c92a4e4e2f2d9626b25391",
     ".claude/skills/agents-shipgate/prompts/triage-false-positive.md": "8cfbb0d4b6e2c36569d24260384d3a54165f966276112f4b143b4ac234b51ada",
     ".claude/skills/agents-shipgate/prompts/upgrade-shipgate-version.md": "992122338eba26ae5d8056b9658117d718a6b477b9928c2a438dd449b5effb68",
     ".claude/skills/agents-shipgate/prompts/verify-agent-diff.md": "1e0279c7b6beae88f468f478b4e3b7401d7cc53bead5c53b6edcc256f59e159c",
 }
 EXPECTED_CODEX_SKILL_RENDER_SHA256 = {
-    ".agents/skills/agents-shipgate/SKILL.md": "34ef4bdac90ff7b409eb2254f6b73c52888e92bd9ba44824d6f056c44c2a50ff",
+    ".agents/skills/agents-shipgate/SKILL.md": "94fd67dddac6a6706847a6085fe5a78fa58ef1f82227a78dabd035d4935dbd20",
     ".agents/skills/agents-shipgate/agents/openai.yaml": "aa511e933ff663dcd1e0d2af3da2a7101206ce2bb1bb98c4dae801bb3f4e42ef",
-    ".agents/skills/agents-shipgate/assets/advisory-pr-comment.yml": "a33856e24e39a3eb9363eec448b72ac7530e8f169c2deb42075cf163f7233664",
-    ".agents/skills/agents-shipgate/references/recipes.md": "dcf9f982036d6189e4663923a97bf56ecd3ae68f34b4ce46081d135a88c4b564",
+    ".agents/skills/agents-shipgate/assets/advisory-pr-comment.yml": "2aad175ba6f9212136df084fbcc99a1c9c583429f916ad6a8ae53cd2289a60dc",
+    ".agents/skills/agents-shipgate/references/recipes.md": "c4cfcf755f6953c822ab19f9dc7a0b98d2bb9eb137070876a21a10306cad8093",
     ".agents/skills/agents-shipgate/references/report-reading.md": "d9709d600fa6ed6c697202f731977e66c102a4757e29ab825fa89935abe8f72a",
 }
 
@@ -195,17 +202,35 @@ def test_committed_claude_command_matches_renderer() -> None:
     assert committed == render_claude_command_file()
 
 
+def test_claude_command_names_the_boundary_schema_check_emits() -> None:
+    """``init`` writes this command into adopter repositories, and it told every
+    one of them to parse ``check`` stdout as ``/v1`` while every 1.x release
+    emitted ``/v3`` (#1039). The copy an adopter already has must still upgrade:
+    its hash is a prior render, and the new render is not."""
+    command = render_claude_command_file()
+    assert set(BOUNDARY_RESULT_SCHEMA_TOKEN.findall(command)) == {
+        AGENT_BOUNDARY_RESULT_SCHEMA_VERSION
+    }
+    rendered_sha = hashlib.sha256(command.encode("utf-8")).hexdigest()
+    assert rendered_sha not in CLAUDE_COMMAND_PRIOR_RENDER_SHA256
+    # The command 1.0.0 through 1.2.0 shipped.
+    assert (
+        "107e60198df59f7622bd8e416f1997cfbbb2e0a5206762944322b6ba36ce1b03"
+        in CLAUDE_COMMAND_PRIOR_RENDER_SHA256
+    )
+
+
 def test_local_contract_renderer_exposes_agent_operational_fields() -> None:
     payload = json.loads(render_local_contract_file())
     assert payload["schema_version"] == "10"
     assert payload["agents_shipgate_version"]
-    assert payload["contract_version"] == "42"
+    assert payload["contract_version"] == "43"
     assert payload["minimum_control_contract_version"] == "21"
     assert payload["primary_commands"]["verify_pr"].startswith("agents-shipgate verify")
     assert payload["primary_commands"]["host_audit"].startswith("shipgate audit --host")
     assert "verify_local" not in payload["primary_commands"]
     assert payload["commands"]["verify_local"].startswith("agents-shipgate verify")
-    assert payload["verifier_schema_version"] == "0.21"
+    assert payload["verifier_schema_version"] == "0.22"
     assert payload["verify_run_schema_version"] == "shipgate.verify_run/v5"
     assert payload["agent_handoff_schema_version"] == "shipgate.agent_handoff/v9"
     assert payload["agent_handoff_schema_path"] == "docs/agent-handoff-schema.v9.json"
@@ -217,11 +242,11 @@ def test_local_contract_renderer_exposes_agent_operational_fields() -> None:
     )
     assert payload["agent_result_schema_version"] == "agent_result_v3"
     assert payload["agent_result_schema_path"] == "docs/agent-result-schema.v3.json"
-    assert payload["attestation_schema_version"] == "0.5"
-    assert payload["registry_schema_version"] == "0.4"
+    assert payload["attestation_schema_version"] == "0.6"
+    assert payload["registry_schema_version"] == "0.6"
     assert payload["org_evidence_bundle_schema_version"] == ("shipgate.org_evidence_bundle/v2")
-    assert payload["host_grants_inventory_schema_version"] == "0.9"
-    assert payload["host_grants_baseline_schema_version"] == "0.9"
+    assert payload["host_grants_inventory_schema_version"] == "0.10"
+    assert payload["host_grants_baseline_schema_version"] == "0.10"
     assert payload["host_grants_drift_schema_version"] == "0.9"
     assert payload["trigger_catalog_schema_version"] == "0.4"
     assert payload["agent_result_control_fields"] == [
@@ -460,6 +485,14 @@ def test_claude_code_skill_has_required_surfaces() -> None:
     assert "AGENTS_SHIPGATE_AGENT_MODE=1" in skill
     assert "Do not claim a finding is fixed" in skill
     assert "agents-shipgate verify" in skill
+    # The skill names what this build emits (#1039): it said boundary result
+    # `/v2`, verifier `0.15` and "the current 0.x contract line" on 1.x.
+    assert set(BOUNDARY_RESULT_SCHEMA_TOKEN.findall(skill)) == {
+        AGENT_BOUNDARY_RESULT_SCHEMA_VERSION
+    }
+    verifier_version = VerifierArtifact.model_fields["verifier_schema_version"].default
+    assert f'`verifier_schema_version: "{verifier_version}"`' in skill
+    assert f"current {__version__.split('.')[0]}.x contract line" in skill
 
 
 def test_codex_skill_has_required_surfaces() -> None:
@@ -480,8 +513,23 @@ def test_codex_skill_has_required_surfaces() -> None:
     assert "install or upgrade `agents-shipgate`" in skill
     recipes = files[".agents/skills/agents-shipgate/references/recipes.md"]
     assert "minimum_control_contract_version: 21" in recipes
-    # The installed skill bundle remains deferred under #690.
-    assert "shipgate.agent_boundary_result/v2" in recipes
+    # #697 left this bundle saying `/v2` when `/v3` shipped, citing #690. #690
+    # suspended invoking the legacy repository skill; it did not freeze the
+    # bundle's text, and #781 already corrected shipped bundle content without
+    # conflicting with it. So the bundle names the schema `check` emits (#1039).
+    # The recipe still mentions `/v2` for a 0.16 pre-release that meets the
+    # same contract floor, but never spells it as the schema to parse.
+    assert AGENT_BOUNDARY_RESULT_SCHEMA_VERSION in recipes
+    assert AGENT_BOUNDARY_RESULT_SCHEMA_VERSION in skill
+    named = {
+        rel: set(BOUNDARY_RESULT_SCHEMA_TOKEN.findall(text)) for rel, text in files.items()
+    }
+    stale = {
+        rel: versions - {AGENT_BOUNDARY_RESULT_SCHEMA_VERSION}
+        for rel, versions in named.items()
+        if versions - {AGENT_BOUNDARY_RESULT_SCHEMA_VERSION}
+    }
+    assert not stale, stale
 
 
 def test_pr_template_uses_conditional_wording() -> None:

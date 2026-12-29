@@ -15,8 +15,15 @@ from pathlib import Path
 import typer
 
 from agents_shipgate import __version__
+from agents_shipgate.cli.agent_mode import mark_cli_routing_reported
 from agents_shipgate.cli.scan.orchestrator import run_scan
-from agents_shipgate.core.errors import AgentsShipgateError, ConfigError, InputParseError
+from agents_shipgate.core.errors import (
+    INTERNAL_VALIDATION_LABEL,
+    AgentsShipgateError,
+    ConfigError,
+    InputParseError,
+    format_exception_text,
+)
 from agents_shipgate.fixtures import (
     FixturesUnavailableError,
     fixtures_root,
@@ -76,22 +83,20 @@ def self_check(
 
     if json_output:
         typer.echo(json.dumps(payload, indent=2, sort_keys=True))
-        if not payload["ready"]:
-            raise typer.Exit(4)
-        return
-
-    typer.echo(f"Agents Shipgate {payload['version']} on Python {payload['python']}")
-    typer.echo(f"Platform: {payload['platform']}")
-    typer.echo("")
-    typer.echo("Bundled fixtures:")
-    for name, result in fixture_results.items():
-        typer.echo(f"  {name:30} {result}")
-    typer.echo("")
-    typer.echo("CLI surface:")
-    for command, status in payload["cli_surface"].items():
-        typer.echo(f"  {command:25} {status}")
-    typer.echo("")
-    typer.echo("Ready: " + ("yes" if payload["ready"] else "no"))
+    else:
+        typer.echo(f"Agents Shipgate {payload['version']} on Python {payload['python']}")
+        typer.echo(f"Platform: {payload['platform']}")
+        typer.echo("")
+        typer.echo("Bundled fixtures:")
+        for name, result in fixture_results.items():
+            typer.echo(f"  {name:30} {result}")
+        typer.echo("")
+        typer.echo("CLI surface:")
+        for command, status in payload["cli_surface"].items():
+            typer.echo(f"  {command:25} {status}")
+        typer.echo("")
+        typer.echo("Ready: " + ("yes" if payload["ready"] else "no"))
+    mark_cli_routing_reported()
     if not payload["ready"]:
         raise typer.Exit(4)
 
@@ -118,7 +123,8 @@ def _run_fixture(name: str) -> str:
     except (ConfigError, InputParseError, AgentsShipgateError) as exc:
         return f"error: {type(exc).__name__}: {exc}"
     except Exception as exc:  # noqa: BLE001 - reporting boundary
-        return f"error: {type(exc).__name__}: {exc}"
+        detail = format_exception_text(exc, validation_label=INTERNAL_VALIDATION_LABEL)
+        return f"error: {type(exc).__name__}: {detail}"
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
 

@@ -281,7 +281,7 @@ ci:
 
 **Pitfalls**:
 - The `response_formats[].downstream_critical_fields` array names the JSON keys that downstream code branches on. Listing them lets `SHIP-API-STRUCTURED-OUTPUT-READINESS` validate that those keys are constrained (enum, oneOf) rather than free-form.
-- Trace samples must be JSON Lines with `approved` / `confirmed` / `decision` fields when the matching policy rule requires them — see [`docs/api-trace-evidence.md`](api-trace-evidence.md) for the canonical shape.
+- Trace samples must be JSON Lines with `approved` / `confirmed` / `decision` fields when the matching policy rule requires them — see [`docs/manifest-v0.1.md` § OpenAI API Artifacts](manifest-v0.1.md#openai-api-artifacts) for the canonical shape.
 
 ## Anthropic Messages API artifacts
 
@@ -348,12 +348,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: ThreeMoonsLab/agents-shipgate@v1.2.0
+      - uses: ThreeMoonsLab/agents-shipgate@v1.3.0
         with:
           ci_mode: advisory
           diff_base: target
           pr_comment: 'true'
-          shipgate_version: '1.2.0'
+          shipgate_version: '1.3.0'
 ```
 
 `init --ci` writes a similar workflow into `.github/workflows/agents-shipgate.yml`. Switch to `ci_mode: strict` only after the team has reviewed the advisory output and saved a baseline (see [`baseline.md`](baseline.md)).

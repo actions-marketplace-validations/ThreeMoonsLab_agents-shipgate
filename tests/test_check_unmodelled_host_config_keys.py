@@ -24,7 +24,9 @@ Both now share one answer (``parse_failure_kind_was_read``). These tests pin:
   comparable with rows; and beside an input issue with no row of its own
   (an unreadable legacy host policy), every projection, the deprecated
   ``codex-boundary-json`` and ``check --diff`` / MCP included, adds
-  ``BOUNDARY-INPUT-INCOMPLETE``, stops for a human and takes a new audit id.
+  ``BOUNDARY-INPUT-INCOMPLETE``, stops for a human and takes a new audit id;
+* ``diff`` names the same keys in the file's coverage, beside a row or not,
+  wherever its readers do not compare them either (#1153).
 
 Some of these keys are still modelled by the host comparison
 (``enabledPlugins`` and ``extraKnownMarketplaces`` as plugin grants); only the
@@ -37,7 +39,10 @@ rates them by the same table (``tests/test_prompt_disabling_settings.py``).
 from __future__ import annotations
 
 import json
+import os
+import shlex
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -161,7 +166,10 @@ _ADAPTER_FOR_PATH = {
 
 
 def _git(repo: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+    # The root conftest drops inherited GIT_DIR and its kind, which would
+    # otherwise outrank `-C` and point this at the repository the suite was
+    # started from (tests/test_git_fixture_isolation.py).
+    subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
 
 
 def _repo(
@@ -219,6 +227,44 @@ def _check(tmp_path: Path, range_args: list[str], format_: str, agent: str = "cl
 def _no_merge_authority(permissions: dict[str, bool]) -> None:
     assert permissions["merge"] is False
     assert permissions["report_complete"] is False
+
+
+@pytest.mark.parametrize("config_source", ["global", "command"])
+def test_check_fixtures_ignore_external_excludes(tmp_path: Path, config_source: str) -> None:
+    """Run both local-settings variants under a conflicting Git config."""
+    excludes = tmp_path / "ignore"
+    excludes.write_text("**/.claude/settings.local.json\n", encoding="utf-8")
+    child_env = os.environ.copy()
+    for key in (
+        "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "PYTEST_ADDOPTS",
+        "SHIPGATE_TEST_SHARD", "SHIPGATE_TEST_SHARDS",
+    ):
+        child_env.pop(key, None)
+    command = [sys.executable, "-m", "pytest", "-q"]
+    node = f"{Path(__file__).resolve()}::test_check_answers_an_unmodelled_settings_key_in_every_format"
+    command.extend(f"{node}[local_settings_enabled_plugins-{mode}]" for mode in ("worktree", "git_range"))
+    if config_source == "global":
+        config = tmp_path / "gitconfig"
+        subprocess.run(
+            ["git", "config", "--file", str(config), "core.excludesFile", str(excludes)],
+            check=True,
+        )
+        child_env["GIT_CONFIG_GLOBAL"] = str(config)
+    else:
+        # Git exports its command-line overrides to the alias subprocess.
+        command = [
+            "git", "-c", f"core.excludesFile={excludes}",
+            "-c", f"alias.shipgate-fixture=!{shlex.join(command)}", "shipgate-fixture",
+        ]
+    result = subprocess.run(
+        command,
+        cwd=Path(__file__).resolve().parents[1],
+        env=child_env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 @pytest.mark.parametrize("mode", ["worktree", "git_range"])
@@ -506,7 +552,7 @@ def test_provided_diff_beside_an_input_issue_names_it(
         extra_base_files=_UNREADABLE_LEGACY_HOST_POLICY,
     )
     diff_text = subprocess.run(
-        ["git", "diff"], cwd=tmp_path, check=True, capture_output=True, text=True
+        ["git", "-C", str(tmp_path), "diff"], check=True, capture_output=True, text=True
     ).stdout
     diff_path = tmp_path.parent / f"{tmp_path.name}.diff"
     diff_path.write_text(diff_text, encoding="utf-8")
@@ -561,7 +607,7 @@ def test_provided_diff_with_an_unmodelled_key_is_comparable(
 
     _repo(tmp_path, ".claude/settings.json", _settings(), head, mode="worktree")
     diff_text = subprocess.run(
-        ["git", "diff"], cwd=tmp_path, check=True, capture_output=True, text=True
+        ["git", "-C", str(tmp_path), "diff"], check=True, capture_output=True, text=True
     ).stdout
     diff_path = tmp_path.parent / f"{tmp_path.name}.diff"
     diff_path.write_text(diff_text, encoding="utf-8")
@@ -573,7 +619,9 @@ def test_provided_diff_with_an_unmodelled_key_is_comparable(
 
     for payload in (cli, mcp):
         assert payload["input_mode"] == "provided_diff"
-        assert payload["input_coverage"] == "complete"
+        # A detached diff may not be the whole change (#1154); every file
+        # it names was read, so its rows still compare.
+        assert payload["input_coverage"] == "unknown"
         assert payload["comparison_status"] == "comparable"
         assert payload["incomparable_reasons"] == []
         assert len(payload["rows"]) == row_count
@@ -582,6 +630,120 @@ def test_provided_diff_with_an_unmodelled_key_is_comparable(
         assert payload["control"]["state"] == "human_review_required"
         assert not any(payload["control"]["permissions"].values())
     assert cli["audit_id"] == mcp["audit_id"]
+
+
+# --- diff names the keys check names (#1153) ---------------------------------
+#
+# `check` names each key above in `unknown_host_config_key` evidence. `diff`
+# names a key its own readers do not compare in the file's coverage `detail`,
+# whether or not the file also gives a row. The two sets are compared only
+# where both commands treat the key as unmodelled. Every variant is placed in
+# exactly one of the three groups below, so a new one must be placed too.
+
+#: Both commands name the key: `diff` in the coverage detail, beside a row or not.
+_DIFF_NAMES_THE_KEY = (
+    "disabled_mcpjson_servers",
+    "output_style",
+    "shell_allow_rule_plus_unknown_key",
+)
+#: `diff` compares these as plugin grants, so the change is a row it shows,
+#: not a key it names. Only the boundary rules lack them.
+_DIFF_COMPARES_THE_KEY = (
+    "enabled_plugins_added",
+    "enabled_plugins_added_disabled",
+    "enabled_plugins_true_to_false",
+    "extra_known_marketplaces_only",
+    "local_settings_enabled_plugins",
+)
+#: The Cursor reader publishes no keys it does not compare, so `diff` names no
+#: Cursor key, alone or beside a row. A known gap outside #1153.
+_DIFF_NAMES_NO_CURSOR_KEY = ("cursor_cli_unknown_key",)
+_NOT_COMPARED = "keys this entry does not compare: "
+
+
+def _diff(tmp_path: Path, range_args: list[str], *extra: str):
+    """`diff` over the change `check` read: the committed range, or the working tree."""
+
+    invoked = runner.invoke(
+        app,
+        ["diff", "--workspace", str(tmp_path), *(range_args or ["--base", "main"]), *extra],
+        env={"NO_COLOR": "1"},
+    )
+    assert invoked.exit_code == 0, invoked.output
+    return invoked.output
+
+
+def test_every_variant_has_a_place_in_the_diff_parity_groups() -> None:
+    groups = (_DIFF_NAMES_THE_KEY, _DIFF_COMPARES_THE_KEY, _DIFF_NAMES_NO_CURSOR_KEY)
+    placed = [variant for group in groups for variant in group]
+    assert sorted(placed) == sorted(_VARIANTS)
+
+
+@pytest.mark.parametrize("mode", ["worktree", "git_range"])
+@pytest.mark.parametrize(
+    "variant",
+    [
+        *_DIFF_NAMES_THE_KEY,
+        *(
+            pytest.param(
+                variant,
+                marks=pytest.mark.xfail(
+                    strict=True,
+                    raises=AssertionError,
+                    reason="the Cursor reader publishes no unmodelled keys, so diff names none",
+                ),
+            )
+            for variant in _DIFF_NAMES_NO_CURSOR_KEY
+        ),
+    ],
+)
+def test_diff_names_the_unmodelled_keys_check_names(
+    tmp_path: Path, variant: str, mode: str
+) -> None:
+    """The same change, the same keys, beside a row or alone (#1153).
+
+    ``shell_allow_rule_plus_unknown_key`` is the #1153 shape: the allow rule
+    is a row, and `diff` dropped ``outputStyle`` beside it.
+    """
+
+    path, base, head, key, *_ = _VARIANTS[variant]
+    range_args = _repo(tmp_path, path, base, head, mode=mode)
+
+    boundary = json.loads(_check(tmp_path, range_args, "agent-boundary-json").output)
+    checked = sorted(
+        item["evidence"]["key"]
+        for item in boundary["violations"]
+        if item["evidence"].get("kind") == "unknown_host_config_key"
+    )
+    payload = json.loads(_diff(tmp_path, range_args, "--json"))
+    named = [
+        sorted(item["detail"].removeprefix(_NOT_COMPARED).split(", "))
+        for item in payload["coverage"]["items"]
+        if item["source"] == path and (item["detail"] or "").startswith(_NOT_COMPARED)
+    ]
+
+    assert named == [checked] == [[key]]
+    assert f"({_NOT_COMPARED}{key})" in _diff(tmp_path, range_args)
+
+
+@pytest.mark.parametrize("variant", _DIFF_COMPARES_THE_KEY)
+def test_diff_shows_a_key_it_compares_as_a_row(tmp_path: Path, variant: str) -> None:
+    """Why the plugin keys are not parity cases: `diff` reads them as grants."""
+
+    path, base, head, key, *_ = _VARIANTS[variant]
+    range_args = _repo(tmp_path, path, base, head, mode="git_range")
+
+    boundary = json.loads(_check(tmp_path, range_args, "agent-boundary-json").output)
+    assert {"kind": "unknown_host_config_key", "key": key} in [
+        item["evidence"] for item in boundary["violations"]
+    ]
+    payload = json.loads(_diff(tmp_path, range_args, "--json"))
+    assert [row["subject"] for row in payload["rows"]] == [f"claude-code {path}"]
+    assert [
+        (item["status"], item["rows"], item["detail"])
+        for item in payload["coverage"]["items"]
+        if item["source"] == path
+    ] == [("compared", 1, None)]
 
 
 # --- the shared read/unread answer ------------------------------------------

@@ -1317,7 +1317,9 @@ checks:
 ```
 
 Policy pack paths use the same manifest-relative containment policy as other
-local inputs. External rule IDs must not start with `SHIP-`; use an
+local inputs. `optional: true` tolerates only a missing pack (a warning); a pack
+that is present must load and match its `sha256` pin, optional or not. External
+rule IDs must not start with `SHIP-`; use an
 organization namespace such as `ORG-*`. Findings emitted by policy packs support
 the same suppressions, severity overrides, baselines, Markdown, JSON, and SARIF
 output as built-in findings.
@@ -1387,9 +1389,12 @@ underlying semantic claim or make an uncertain action pass-eligible.
 
 ## CI Failure Policy
 
-`ci.mode: advisory` exits `0` by default. `ci.mode: strict` exits `20` on
-unsuppressed `critical` findings by default and on a semantic
-`insufficient_evidence` decision regardless of finding severity. Configuration,
+`ci.mode: advisory` exits `0` by default; with `ci.fail_on` set, it exits `20`
+when a release blocker or an active finding has a listed severity.
+`ci.mode: strict` exits `20` on unsuppressed `critical` findings by default and
+on a `blocked` or `insufficient_evidence` decision regardless of finding
+severity. The full rule is in
+[STABILITY.md § Exit codes](../STABILITY.md#exit-codes). Configuration,
 input parsing, and internal scanner errors use `2`, `3`, and `4`.
 
 Override the failing severities with `ci.fail_on`:

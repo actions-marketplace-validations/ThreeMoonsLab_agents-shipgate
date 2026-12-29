@@ -22,7 +22,7 @@ from agents_shipgate.core.agent_controls import (
     verify_command_for as _shared_verify_command_for,
 )
 from agents_shipgate.core.boundary_diff import _resolve_changed_file_text, parse_unified_diff
-from agents_shipgate.core.errors import ConfigError, InputParseError
+from agents_shipgate.core.errors import ConfigError, InputParseError, format_validation_error
 from agents_shipgate.core.globbing import glob_match_ci
 from agents_shipgate.core.host_grants import (
     DEFAULT_BASELINE_FILE,
@@ -43,10 +43,12 @@ from agents_shipgate.core.lenses.effective_policy import (
 from agents_shipgate.core.manifest_proposals import (
     assess_coverage_increasing_tool_source_proposal,
 )
+from agents_shipgate.core.paths import display_path as _display_path
 from agents_shipgate.core.trust_roots import (
     IdentityBoundReadSession,
     IdentityReadBudget,
     IdentityReadBudgetExceeded,
+    IdentityValidationFailure,
     conditional_instruction_edits,
     inspect_lexical_path_identity,
     is_configured_manifest,
@@ -400,7 +402,7 @@ def build_preflight_result(
                 policy_drift,
                 trust_root_graph_diff,
                 verify_command,
-                manifest_path=_display_path(config_path, root),
+                manifest_path=_display_path(config_path, root, resolve=False),
             ),
         ]
     )
@@ -426,11 +428,11 @@ def build_preflight_result(
 
     return PreflightResultV6(
         workspace=str(root),
-        config=_display_path(config_path, root),
+        config=_display_path(config_path, root, resolve=False),
         protected_surfaces=surfaces,
         forbidden_file_edits=list(forbidden_file_edits()),
         conditional_file_edits=conditional_instruction_edits(
-            workspace=root, config=_display_path(config_path, root),
+            workspace=root, config=_display_path(config_path, root, resolve=False),
         ),
         forbidden_actions=list(FORBIDDEN_SHORTCUTS),
         required_evidence=required_evidence,
@@ -503,14 +505,14 @@ def _lexical_config_path(
                 f"non-regular or hardlinked manifest refused: {config}"
             )
         return lexical
-    requested = _display_path(issue.requested, root)
+    requested = _display_path(issue.requested, root, resolve=False)
     if issue.kind == "symlink":
         raise ConfigError(
             f"--config must not contain symlink components: {requested}"
         )
     if issue.kind == "alias":
         actual = (
-            _display_path(issue.actual, root)
+            _display_path(issue.actual, root, resolve=False)
             if issue.actual is not None
             else "a differently spelled filesystem entry"
         )
@@ -688,9 +690,19 @@ def _build_trust_root_graph(
             "Trust-root graph exceeded its aggregate static resource bound."
         ) from exc
     except (OSError, ValueError, NotImplementedError) as exc:
+        # A captured entry or the root reported absent was observed gone.
+        if isinstance(exc, FileNotFoundError) or (
+            isinstance(exc, IdentityValidationFailure)
+            and exc.observation != "inspection_unavailable"
+        ):
+            raise ConfigError(
+                "Trust-root graph changed identity while its bounded snapshot "
+                "was captured."
+            ) from exc
+        # The reader did not observe a change, so none is claimed (#588).
         raise ConfigError(
-            "Trust-root graph changed identity while its bounded snapshot "
-            "was captured."
+            "Trust-root graph could not be inspected during final validation "
+            "of its bounded snapshot; no change was established."
         ) from exc
     graph_hash = _stable_hash([node.model_dump(mode="json") for node in nodes])
     return (
@@ -947,7 +959,7 @@ def _classify_proposal_safe_manifest_touch(
 
     if not diff_text:
         return touches
-    config_display = _display_path(config_path, workspace)
+    config_display = _display_path(config_path, workspace, resolve=False)
     matching_diff_files = [
         item
         for item in parse_unified_diff(diff_text)
@@ -1557,7 +1569,7 @@ def _coerce_capability_request(
     try:
         return CapabilityRequestV1.model_validate(value)
     except ValidationError as exc:
-        raise ConfigError(f"Invalid capability request: {exc}") from exc
+        raise ConfigError(format_validation_error(exc, label="Invalid capability request")) from exc
 
 
 def _coerce_plan(
@@ -1568,7 +1580,7 @@ def _coerce_plan(
     try:
         return PreflightPlanV1.model_validate(value)
     except ValidationError as exc:
-        raise ConfigError(f"Invalid preflight plan: {exc}") from exc
+        raise ConfigError(format_validation_error(exc, label="Invalid preflight plan")) from exc
 
 
 def _changed_files_from_diff_text(diff_text: str) -> list[str]:
@@ -1629,7 +1641,9 @@ def _coerce_host_permission_requests(
         try:
             out.append(HostPermissionRequestV1.model_validate(raw))
         except ValidationError as exc:
-            raise ConfigError(f"Invalid host permission request: {exc}") from exc
+            raise ConfigError(
+                format_validation_error(exc, label="Invalid host permission request")
+            ) from exc
     if plan is not None:
         out.extend(plan.host_permission_requests)
     return out
@@ -1648,7 +1662,9 @@ def _coerce_base_preflight(
     try:
         return parse_preflight_result(dict(value))
     except ValidationError as exc:
-        raise ConfigError(f"Invalid base preflight result: {exc}") from exc
+        raise ConfigError(
+            format_validation_error(exc, label="Invalid base preflight result")
+        ) from exc
 
 
 def _host_grant_drift_payload(
@@ -1991,13 +2007,6 @@ def _derive_preflight_control(
     return PlanningOnlyControl(
         state="planning_only", reason=reason, permissions=NoAgentPermissions()
     )
-
-
-def _display_path(path: Path, root: Path) -> str:
-    try:
-        return path.relative_to(root).as_posix()
-    except ValueError:
-        return str(path)
 
 
 __all__ = [

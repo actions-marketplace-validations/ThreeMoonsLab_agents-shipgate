@@ -1,5 +1,6 @@
 {
  "files": {
+  "tests/agent_tasks/test_agent_tasks.py": 8.4,
   "tests/harness/test_adversarial_guards.py": 0.0,
   "tests/harness/test_claude_code_driver.py": 0.0,
   "tests/harness/test_codex_driver.py": 0.9,
@@ -104,7 +105,7 @@
   "tests/test_cli.py": 5.9,
   "tests/test_cli_on_demand_loading.py": 2.2,
   "tests/test_codex_boundary_check.py": 0.4,
-  "tests/test_codex_plugin.py": 0.6,
+  "tests/test_codex_plugin.py": 0.7,
   "tests/test_codex_plugin_default_identity.py": 149.6,
   "tests/test_codex_plugin_input_identity.py": 98.8,
   "tests/test_codex_plugin_launch_package.py": 0.0,
@@ -166,6 +167,7 @@
   "tests/test_evidence_gap_ranking.py": 1.9,
   "tests/test_evidence_packet.py": 22.0,
   "tests/test_exec_equivalent_permissions.py": 21.4,
+  "tests/test_exit_codes.py": 21.2,
   "tests/test_explain_finding.py": 3.7,
   "tests/test_external_helper_constructor_ownership.py": 122.6,
   "tests/test_fastmcp_injection_contract.py": 0.0,
@@ -185,12 +187,13 @@
   "tests/test_framework_constructor_imports.py": 367.3,
   "tests/test_framework_constructor_retention.py": 298.1,
   "tests/test_framework_matrix.py": 5.5,
+  "tests/test_framework_mix_benchmark.py": 0.1,
   "tests/test_github_action_annotations.py": 0.0,
   "tests/test_github_action_outputs.py": 0.0,
   "tests/test_github_check_run.py": 0.0,
   "tests/test_globbing_cache.py": 0.2,
   "tests/test_go_tool_descriptions.py": 0.1,
-  "tests/test_google_adk.py": 38.3,
+  "tests/test_google_adk.py": 38.6,
   "tests/test_governance_benchmark.py": 57.3,
   "tests/test_governance_benchmark_baseline.py": 39.0,
   "tests/test_guard_dependency_verification.py": 101.0,
@@ -233,6 +236,7 @@
   "tests/test_human_review_decision.py": 115.0,
   "tests/test_human_review_presentation.py": 4.0,
   "tests/test_human_review_request.py": 14.1,
+  "tests/test_identity_validation_failure.py": 0.1,
   "tests/test_implicit_child_constructor_ownership.py": 0.8,
   "tests/test_import_search_ownership.py": 2.8,
   "tests/test_imported_tool_bindings.py": 25.6,
@@ -244,6 +248,7 @@
   "tests/test_init_gitignore.py": 2.9,
   "tests/test_init_scaffold_disclosure.py": 15.7,
   "tests/test_inline_hook_allow.py": 31.0,
+  "tests/test_input_encoding.py": 0.2,
   "tests/test_inputs.py": 0.4,
   "tests/test_install_hooks.py": 61.6,
   "tests/test_instruction_structure.py": 0.1,
@@ -255,6 +260,7 @@
   "tests/test_langchain.py": 0.2,
   "tests/test_large_sample.py": 1.2,
   "tests/test_linked_unchanged_limits.py": 181.4,
+  "tests/test_lint_baseline.py": 60.4,
   "tests/test_list_expressions.py": 30.8,
   "tests/test_live_workspace_cause.py": 64.2,
   "tests/test_local_contract.py": 0.0,
@@ -270,7 +276,7 @@
   "tests/test_mcp_idioms.py": 0.0,
   "tests/test_mcp_launch_source.py": 40.6,
   "tests/test_mcp_manifest.py": 0.3,
-  "tests/test_mcp_permissions.py": 0.2,
+  "tests/test_mcp_permissions.py": 0.5,
   "tests/test_mcp_row_bounded_wording.py": 92.0,
   "tests/test_mcp_server.py": 0.1,
   "tests/test_mcp_server_findings_table.py": 0.0,
@@ -334,6 +340,7 @@
   "tests/test_property_loaders.py": 0.9,
   "tests/test_provenance_kind.py": 2.8,
   "tests/test_public_surface_contract.py": 1.6,
+  "tests/test_python_framework_tool_lists.py": 0.4,
   "tests/test_python_import_resolution.py": 0.4,
   "tests/test_qualification_coverage_misses.py": 1.4,
   "tests/test_rater_harness.py": 62.7,
@@ -423,11 +430,13 @@
   "tests/test_workflow_agent_launches.py": 67.8,
   "tests/test_workflow_capability_diff.py": 1.7,
   "tests/test_workflow_evidence.py": 0.1,
+  "tests/test_workflow_job_scoped_widening.py": 15.1,
   "tests/test_workflow_label_redaction.py": 46.3,
   "tests/test_workflow_step_action_references.py": 38.9,
   "tests/test_workspace_input_guard.py": 0.3,
   "tests/test_zero_install_detector.py": 34.3,
   "tests/test_action_application.py": 43.7,
+  "tests/test_action_application_dogfood.py": 35.9,
   "tests/test_application_source_identity.py": 20.7,
   "tests/test_agent_field_lists.py": 7.0,
   "tests/test_builder_construction_conditions.py": 3.1,
@@ -435,8 +444,41 @@
   "tests/test_memory_bank_effects.py": 2.6,
   "tests/test_verification_receipt_consumers.py": 3.7,
   "tests/test_verify_base_and_gate_removal.py": 17.9,
-  "tests/test_verify_pr_controlled_inputs.py": 23.4,
-  "tests/test_claude_command_settings.py": 21.0
+  "tests/test_verify_pr_controlled_inputs.py": 53.6,
+  "tests/test_claude_command_settings.py": 21.0,
+  "tests/test_step_summary_isolation.py": 3.9,
+  "tests/test_host_grants_yaml_timestamps.py": 2.1,
+  "tests/test_dependency_floors.py": 0.1,
+  "tests/test_published_schema_freeze.py": 17.1,
+  "tests/test_capability_definition.py": 0.2,
+  "tests/test_capability_payload_v2.py": 4.7,
+  "tests/test_attest_approval.py": 0.2,
+  "tests/test_declared_policy_pack_boundary.py": 54.6,
+  "tests/test_packaged_default_policies.py": 0.2,
+  "tests/test_workflow_directory_instructions.py": 106.4,
+  "tests/test_registry_drift_observation.py": 1.4,
+  "tests/test_application_read_same.py": 21.5,
+  "tests/test_git_env.py": 13.5,
+  "tests/test_output_directory_containment.py": 0.5,
+  "tests/test_unreadable_host_input.py": 297.8,
+  "tests/test_unchanged_link_limits.py": 77.2,
+  "tests/test_capability_lock_redaction.py": 0.1,
+  "tests/test_control_evidence.py": 0.2,
+  "tests/test_audit_dependency_locks.py": 0.5,
+  "tests/test_git_fixture_isolation.py": 9.7,
+  "tests/test_repository_links.py": 1.0,
+  "tests/test_verify_committed_links.py": 41.4,
+  "tests/test_catalog_lifecycle.py": 16.0,
+  "tests/test_catalog_coverage.py": 11.1,
+  "tests/test_inventory_checks.py": 1.3,
+  "tests/test_stability_contract_fields.py": 0.6,
+  "tests/test_import_layers.py": 3.0,
+  "tests/test_config_error_attribution.py": 66.2,
+  "tests/test_workflow_hardening.py": 1.1,
+  "tests/test_action_check_run_evidence.py": 189.7,
+  "tests/test_validation_error_messages.py": 6.9,
+  "tests/test_application_observed_rows.py": 71.3,
+  "tests/test_application_list_changes.py": 338.2
  },
  "measured_at": "cbff1ef0b101",
  "measurement": {
@@ -478,6 +520,17 @@
    },
    "case_count": 17,
    "command": "python -m pytest tests/test_application_source_identity.py tests/test_application_diff_review.py -n 4 --junitxml=source-identity.xml",
+   "time_basis": "JUnit testcase time; original full-suite measurements retained"
+  },
+  {
+   "source": "junit",
+   "measured_at": "f3d7202ceaa1 with issue #1038 test increment",
+   "report_sha256": "bc6c2483800393e75d80c053e83b810aadf758cc704bfdf4f674c98ac2863929",
+   "files": {
+    "tests/test_python_framework_tool_lists.py": 0.4
+   },
+   "case_count": 12,
+   "command": "python -m pytest tests/test_python_framework_tool_lists.py -o junit_duration_report=total --junitxml=shard-weight.xml",
    "time_basis": "JUnit testcase time; original full-suite measurements retained"
   },
   {
@@ -557,6 +610,473 @@
    "case_count": 14,
    "command": "python -m pytest tests/test_claude_command_settings.py --junitxml=command-settings.xml",
    "time_basis": "JUnit testcase time; original full-suite measurements retained"
+  },
+  {
+   "source": "junit",
+   "measured_at": "fc8cbb670766 with issue #1048 test increment",
+   "report_sha256": "7d47749974275224b8df5d73b52531a7dece683e4a3732268edd409f82dc3547",
+   "files": {
+    "tests/agent_tasks/test_agent_tasks.py": 8.4
+   },
+   "case_count": 2,
+   "command": "python -m pytest tests/agent_tasks/test_agent_tasks.py -o junit_duration_report=total --junitxml=shard-weight.xml",
+   "time_basis": "JUnit testcase time; original full-suite measurements retained"
+  },
+  {
+   "source": "junit",
+   "measured_at": "b980d4a9 with issue #617 step summary isolation increment",
+   "report_sha256": "b1380884759a6a6f37d939b6374f75c346c89a637cc41adec221c637456573cd",
+   "files": {
+    "tests/test_step_summary_isolation.py": 3.9
+   },
+   "case_count": 1,
+   "command": "python -m pytest tests/test_step_summary_isolation.py --junitxml=step-summary-isolation.xml",
+   "time_basis": "JUnit testcase time; original full-suite measurements retained"
+  },
+  {
+   "source": "junit",
+   "measured_at": "217a1ad9b56c with issue #1042 test increment",
+   "report_sha256": "ff5a744654814e09cca7c6af3d483231add094ccfd4ad4f966c2061ad10ce0e0",
+   "files": {
+    "tests/test_input_encoding.py": 0.2
+   },
+   "case_count": 3,
+   "command": "python -m pytest tests/test_input_encoding.py -o junit_duration_report=total --junitxml=shard-weight.xml",
+   "time_basis": "JUnit testcase time; original full-suite measurements retained"
+  },
+  {
+   "source": "junit",
+   "measured_at": "ebc4f5378987 with issue #1100 YAML timestamp serialization increment",
+   "report_sha256": "d8703434c1cbb45219c901d3e3f514bd26de56c017d08b6c394db29628e15072",
+   "files": {
+    "tests/test_host_grants_yaml_timestamps.py": 2.1
+   },
+   "case_count": 9,
+   "command": "python -m pytest tests/test_host_grants_yaml_timestamps.py --junitxml=yaml-timestamps.xml",
+   "time_basis": "JUnit testcase time; original full-suite measurements retained"
+  },
+  {
+   "source": "junit",
+   "measured_at": "4e1f0474 with issue #1028 dependency floors increment",
+   "report_sha256": "f22986dde00b5ae55c287e937ebb9a830dd839d13ced5134e4cac43fa2949400",
+   "files": {
+    "tests/test_dependency_floors.py": 0.1
+   },
+   "case_count": 22,
+   "command": "python -m pytest -m \"not slow\" tests/test_dependency_floors.py --junitxml=dependency-floors.xml",
+   "time_basis": "JUnit testcase time; original full-suite measurements retained"
+  },
+  {
+   "source": "junit",
+   "measured_at": "4809636c2d with issue #1044 published-schema freeze increment",
+   "report_sha256": "8e09f135dca74d3f9ffcab16012469d276cb39e9ce4366e538df5cbe6f2f125f",
+   "files": {
+    "tests/test_published_schema_freeze.py": 17.1
+   },
+   "case_count": 13,
+   "command": "python -m pytest tests/test_published_schema_freeze.py -n 4 --junitxml=freeze-timing.xml",
+   "time_basis": "JUnit testcase time; original full-suite measurements retained"
+  },
+  {
+   "source": "junit",
+   "measured_at": "6294400944c5 with issue #1117 increment",
+   "report_sha256": "87f762e39acde4f412473c8c1be81b8a3f172f8ef47e1967292e067e856e107c",
+   "files": {
+    "tests/test_capability_definition.py": 0.2
+   },
+   "case_count": 19,
+   "command": "python -m pytest tests/test_capability_definition.py --junitxml=capability-definition.xml",
+   "time_basis": "JUnit testcase time; original full-suite measurements retained"
+  },
+  {
+   "source": "junit",
+   "measured_at": "6294400944c5 with issue #1117 increment",
+   "report_sha256": "99ec27d512fb1f762b692cb3add46ff5a96325756d2aac0d2ce5542f11619a3e",
+   "files": {
+    "tests/test_capability_payload_v2.py": 4.7
+   },
+   "case_count": 16,
+   "command": "python -m pytest tests/test_capability_payload_v2.py --junitxml=capability-payload-v2.xml",
+   "time_basis": "JUnit testcase time; original full-suite measurements retained"
+  },
+  {
+   "source": "junit",
+   "measured_at": "ec79327f4965 with issue #1118 increment",
+   "report_sha256": "5eaf6df0b71153f7adc8cbe2c864ad06da5b94ee1a11c2902ac8453b4f769ad5",
+   "files": {
+    "tests/test_attest_approval.py": 0.2
+   },
+   "case_count": 37,
+   "command": "python -m pytest tests/test_attest_approval.py --junitxml=attest-approval.xml",
+   "time_basis": "JUnit testcase time; original full-suite measurements retained"
+  },
+  {
+   "source": "junit",
+   "measured_at": "26bfa733b324 with issue #1011 workflow job-scoped widening increment",
+   "report_sha256": "02abdc987588809608ea8b1b742ba95a93ae93b6887191d699b62c97bb65feff",
+   "files": {
+    "tests/test_workflow_job_scoped_widening.py": 15.1
+   },
+   "case_count": 32,
+   "command": "python -m pytest tests/test_workflow_job_scoped_widening.py --junitxml=job-scoped-widening.xml",
+   "time_basis": "JUnit testcase time; original full-suite measurements retained"
+  },
+  {
+   "source": "junit",
+   "measured_at": "ea14fe22d9 with issue #1075 manifest-bound trust roots increment",
+   "report_sha256": "f5486d133ae94ed869954d701f4955f3c6dcd02ef111ca0eda191ed63e35ec5c",
+   "files": {
+    "tests/test_verify_pr_controlled_inputs.py": 53.6
+   },
+   "case_count": 37,
+   "command": "python -m pytest tests/test_verify_pr_controlled_inputs.py --junitxml=pr-controlled-inputs.xml",
+   "time_basis": "JUnit testcase time; original full-suite measurements retained"
+  },
+  {
+   "source": "junit",
+   "measured_at": "issue #1128 declared policy packs in check and the hook increment",
+   "report_sha256": "0effe57b79e60109061fdb5b0f6a1d2a07592744ab24a9973ecd7ffac3e9570a",
+   "files": {
+    "tests/test_declared_policy_pack_boundary.py": 44.3
+   },
+   "case_count": 22,
+   "command": "python -m pytest tests/test_declared_policy_pack_boundary.py --junitxml=declared-packs.xml",
+   "time_basis": "JUnit testcase time; original full-suite measurements retained"
+  },
+  {
+   "source": "junit",
+   "measured_at": "f96f1e9939 with the packaged-default-policies increment",
+   "report_sha256": "8ef16ce3d803d12b31e9f410e6bfa84faa3a89e1b17288c88731e58c12ad1914",
+   "files": {
+    "tests/test_packaged_default_policies.py": 0.2
+   },
+   "case_count": 9,
+   "command": "python -m pytest tests/test_packaged_default_policies.py --junitxml=packaged-default-policies.xml",
+   "time_basis": "JUnit testcase time; original full-suite measurements retained"
+  },
+  {
+   "source": "junit",
+   "measured_at": "26bfa733b324 with issue #1110 workflow-directory instruction files increment",
+   "report_sha256": "a8ac4ee259a453912d15c23829ed4094520ab526eae4a28867707e392564061a",
+   "files": {
+    "tests/test_workflow_directory_instructions.py": 50.6
+   },
+   "case_count": 23,
+   "command": "python -m pytest tests/test_workflow_directory_instructions.py --junitxml=workflow-directory-instructions.xml",
+   "time_basis": "JUnit testcase time; original full-suite measurements retained"
+  },
+  {
+   "source": "junit",
+   "measured_at": "89cb1374adb4 with issue #1119 increment",
+   "report_sha256": "bda8510f6fb95c499b0511917bcbe16d9a47f7842ba5abd851670dbfbdd477a3",
+   "files": {
+    "tests/test_registry_drift_observation.py": 1.4
+   },
+   "case_count": 44,
+   "command": "python -m pytest tests/test_registry_drift_observation.py --junitxml=registry-drift-observation.xml",
+   "time_basis": "JUnit testcase time; original full-suite measurements retained"
+  },
+  {
+   "source": "junit",
+   "measured_at": "4675b2987b9a with issue #1146 read-same increment",
+   "report_sha256": "813175ce100244cddfcecedfad74fa292d68a6bb3d0fedc68d9efcabe576d7e0",
+   "files": {
+    "tests/test_application_read_same.py": 21.5
+   },
+   "case_count": 23,
+   "command": "python -m pytest tests/test_application_read_same.py --junitxml=application-read-same.xml",
+   "time_basis": "JUnit testcase time; original full-suite measurements retained"
+  },
+  {
+   "source": "junit",
+   "measured_at": "issue #1031 write containment and hardened Git environment increment",
+   "report_sha256": "489e945f095229055aff996d675da6b31806ea60557fff4bd72f3dbfb6ca7645",
+   "files": {
+    "tests/test_git_env.py": 13.5,
+    "tests/test_output_directory_containment.py": 0.5
+   },
+   "case_count": 37,
+   "command": "python -m pytest tests/test_git_env.py tests/test_output_directory_containment.py --junitxml=write-containment.xml",
+   "time_basis": "JUnit testcase time; original full-suite measurements retained"
+  },
+  {
+   "source": "junit",
+   "measured_at": "42a5ed9db5 with issue #1143 workflow path predicate increment, on a loaded machine",
+   "report_sha256": "e717fd18bd4b415b653b7fa0ebda1f7038d7fb0bbfab9fc650e78b7a3d8245b6",
+   "files": {
+    "tests/test_workflow_directory_instructions.py": 106.4
+   },
+   "case_count": 33,
+   "command": "python -m pytest tests/test_workflow_directory_instructions.py --junitxml=workflow-directory-instructions.xml",
+   "time_basis": "JUnit testcase time; original full-suite measurements retained"
+  },
+  {
+   "source": "junit",
+   "measured_at": "42a5ed9db5 with issue #1143 workflow path predicate increment, on a loaded machine",
+   "report_sha256": "4a2340b3ffa01e3354f3491d9eb1300054b3be4f054a00519dd62a1fa9a49263",
+   "files": {
+    "tests/test_declared_policy_pack_boundary.py": 54.6
+   },
+   "case_count": 27,
+   "command": "python -m pytest tests/test_declared_policy_pack_boundary.py --junitxml=declared-packs.xml",
+   "time_basis": "JUnit testcase time; original full-suite measurements retained"
+  },
+  {
+   "source": "junit",
+   "measured_at": "01895a2f4b3b with issue #1154 unreadable host input increment",
+   "report_sha256": "309d1fa348e965f350b9b9922a0ce7c19bbe7f6e7137bd62adfdfdea355e85e0",
+   "files": {
+    "tests/test_unreadable_host_input.py": 297.8
+   },
+   "case_count": 64,
+   "command": "python -m pytest tests/test_unreadable_host_input.py -n 4 --junitxml=unreadable-host-input.xml",
+   "time_basis": "JUnit testcase time; original full-suite measurements retained"
+  },
+  {
+   "source": "junit",
+   "measured_at": "7473787962ad with issue #1004 unchanged in-tree directory link increment (review cycle 1)",
+   "report_sha256": "f8d64d50a70ed1b050633f665c66e4a805b8bb98fcfceafd4ca52017cbfae5aa",
+   "files": {
+    "tests/test_unchanged_link_limits.py": 77.2
+   },
+   "case_count": 138,
+   "command": "python -m pytest tests/test_unchanged_link_limits.py -n 2 --junitxml=unchanged-link-limits.xml",
+   "time_basis": "JUnit testcase time; original full-suite measurements retained"
+  },
+  {
+   "source": "junit",
+   "measured_at": "fc8cbb670766 with issue #1079 capability lock redaction increment",
+   "report_sha256": "6c6cc35bae437d4278d285e058fd4ca455527e3e95997a7824cabe32a4f54010",
+   "files": {
+    "tests/test_capability_lock_redaction.py": 0.1
+   },
+   "case_count": 8,
+   "command": "python -m pytest tests/test_capability_lock_redaction.py --junitxml=capability-lock-redaction.xml",
+   "time_basis": "JUnit testcase time; original full-suite measurements retained"
+  },
+  {
+   "source": "junit",
+   "measured_at": "8a0bef1eefbe with issue #1121 increment",
+   "report_sha256": "8d528e37777465ae624911571bce2396051dc7629f57a628a1dd94c7f5fc02ac",
+   "files": {
+    "tests/test_control_evidence.py": 0.2
+   },
+   "case_count": 21,
+   "command": "python -m pytest tests/test_control_evidence.py --junitxml=control-evidence.xml",
+   "time_basis": "JUnit testcase time; original full-suite measurements retained"
+  },
+  {
+   "source": "junit",
+   "measured_at": "8882143a8b4c with issue #1167 locked dependency audit",
+   "report_sha256": "b4632c03e224ee0b5dd94535caaa33a1f927bb60d8e8a1b1727b99232ef6a18e",
+   "files": {
+    "tests/test_audit_dependency_locks.py": 0.5
+   },
+   "case_count": 7,
+   "command": "python -m pytest tests/test_audit_dependency_locks.py --junitxml=audit-tests.xml",
+   "time_basis": "JUnit testcase time; original full-suite measurements retained"
+  },
+  {
+   "source": "junit",
+   "measured_at": "406f3b8cf624 with linked-worktree Git isolation guard",
+   "report_sha256": "3cc6d49705014d96a664f965472b54f1f019b60cf60fab3f94caa02998175fc7",
+   "files": {
+    "tests/test_git_fixture_isolation.py": 9.7
+   },
+   "case_count": 2,
+   "command": "python -m pytest tests/test_git_fixture_isolation.py --junitxml=git-fixture-isolation.xml",
+   "time_basis": "JUnit testcase time; original full-suite measurements retained"
+  },
+  {
+   "source": "junit",
+   "measured_at": "c24483b5ae8e with issue #1039 repository link check (review cycle 2)",
+   "report_sha256": "4666d0b7969f7fa9d26f56cf86bf6ed147147579cb93760fe7d7152e94459966",
+   "files": {
+    "tests/test_repository_links.py": 1.0
+   },
+   "case_count": 44,
+   "command": "python -m pytest tests/test_repository_links.py --junitxml=repository-links.xml",
+   "time_basis": "JUnit testcase time; original full-suite measurements retained"
+  },
+  {
+   "source": "junit",
+   "measured_at": "c24483b5ae with the committed-link verification increment",
+   "report_sha256": "9913729bf8c3449c4d3473b2210e08ee07fbb64b94fde34fc244252ef2a312f8",
+   "files": {
+    "tests/test_verify_committed_links.py": 41.4
+   },
+   "case_count": 8,
+   "command": "python -m pytest tests/test_verify_committed_links.py --junitxml=committed-links.xml",
+   "time_basis": "JUnit testcase time; original full-suite measurements retained"
+  },
+  {
+   "source": "junit",
+   "measured_at": "c24483b5ae with issue #1047 catalog lifecycle increment",
+   "report_sha256": "d65be28e00df2afc01723b9f725713381bd6a367a0e0c95ca0fc3f5c769f0cea",
+   "files": {
+    "tests/test_catalog_lifecycle.py": 16.0
+   },
+   "case_count": 66,
+   "command": "python -m pytest tests/test_catalog_lifecycle.py --junitxml=catalog-lifecycle.xml",
+   "time_basis": "JUnit testcase time; original full-suite measurements retained"
+  },
+  {
+   "source": "junit",
+   "measured_at": "66346efd95 with issue #1048 catalog coverage increment",
+   "report_sha256": "bee6a5c758880ea9897cdf002a214b15074a8885edda2c4a7b22bba3cbaf088b",
+   "files": {
+    "tests/test_catalog_coverage.py": 7.0,
+    "tests/test_codex_plugin.py": 0.7,
+    "tests/test_google_adk.py": 38.6,
+    "tests/test_inventory_checks.py": 1.3,
+    "tests/test_mcp_permissions.py": 0.5
+   },
+   "case_count": 61,
+   "command": "python -m pytest tests/test_catalog_coverage.py tests/test_inventory_checks.py <the new cases in test_codex_boundary_check, test_codex_plugin, test_google_adk, test_mcp_permissions and test_action_surface_diff> --junitxml=catalog-coverage.xml",
+   "time_basis": "JUnit testcase time, serial, on a machine at load average ~50 on 10 cores; a changed file keeps its full-suite weight plus its new cases' time"
+  },
+  {
+   "source": "junit",
+   "measured_at": "b1755f966e with the issue #1048 review fixes",
+   "report_sha256": "71b279b44d4b8a49ac33aa087aaf580852d702fc3b205bdceb887e28080db665",
+   "files": {
+    "tests/test_catalog_coverage.py": 11.1
+   },
+   "case_count": 54,
+   "command": "python -m pytest tests/test_catalog_coverage.py --junitxml=catalog-coverage.xml",
+   "time_basis": "JUnit testcase time, serial, on a machine at load average ~50 on 10 cores; original full-suite measurements retained"
+  },
+  {
+   "source": "junit",
+   "measured_at": "c24483b5ae8e with issue #1054 STABILITY contract field list increment",
+   "report_sha256": "95d4b8d65cc93b8c5fa1b843b90cc0353bb93bd20294181c0f0930f441cca2f8",
+   "files": {
+    "tests/test_stability_contract_fields.py": 0.6
+   },
+   "case_count": 5,
+   "command": "python -m pytest tests/test_stability_contract_fields.py -o junit_duration_report=total --junitxml=shard-weight.xml",
+   "time_basis": "JUnit testcase time; original full-suite measurements retained"
+  },
+  {
+   "source": "junit",
+   "measured_at": "2612cf40e6 with issue #1053 import-layer increment, review cycle 1 (load average ~42, -n 0)",
+   "report_sha256": "cd3cecc968a3eb13e8ba66fc97223b450a07460cd7112211abda10c39f53d2da",
+   "files": {
+    "tests/test_import_layers.py": 3.0
+   },
+   "case_count": 44,
+   "command": "python -m pytest tests/test_import_layers.py -n 0 --junitxml=import-layers.xml",
+   "time_basis": "JUnit testcase time; original full-suite measurements retained"
+  },
+  {
+   "source": "junit",
+   "measured_at": "3fb388c5f3 with issue #328 limitation-vs-configuration increment (review cycle 2, loaded machine)",
+   "report_sha256": "abc6abf65ac609e2878f4f266d1423a28ddad142e42e72acc2a6bc3f4a0736ed",
+   "files": {
+    "tests/test_config_error_attribution.py": 66.2
+   },
+   "case_count": 28,
+   "command": "python -m pytest tests/test_config_error_attribution.py -o junit_duration_report=total --junitxml=shard-weight.xml",
+   "time_basis": "JUnit testcase time; original full-suite measurements retained"
+  },
+  {
+   "source": "junit",
+   "measured_at": "bed9be355f with issue #495 complexity ratchet increment, review cycle 3 (load average ~22, -n 0)",
+   "report_sha256": "3ce2526eee934500c05280c179b501f54c4309a957070f79cdcbb6da119c55f0",
+   "files": {
+    "tests/test_lint_baseline.py": 60.4
+   },
+   "case_count": 84,
+   "command": "python -m pytest tests/test_lint_baseline.py -n 0 -o junit_duration_report=total --junitxml=lint-baseline.xml",
+   "time_basis": "JUnit testcase time; original full-suite measurements retained"
+  },
+  {
+   "source": "junit",
+   "measured_at": "fc8cbb670766 with issue #1033 increment",
+   "report_sha256": "65f109882a626a841f8f8de62fa50e473718d28557b9d3f2a2e97facc35997e6",
+   "files": {
+    "tests/test_workflow_hardening.py": 1.1
+   },
+   "case_count": 60,
+   "command": "python -m pytest tests/test_workflow_hardening.py --junitxml=workflow-hardening.xml",
+   "time_basis": "JUnit testcase time; original full-suite measurements retained"
+  },
+  {
+   "source": "junit",
+   "measured_at": "21dcb3fc43f9 with issue #1165 review cycle 3 increment",
+   "report_sha256": "fac00138803a471824de4e68d397cccf48313c3364451eeccc0a2c16008c15a5",
+   "files": {
+    "tests/test_action_check_run_evidence.py": 189.7
+   },
+   "case_count": 36,
+   "command": "python -m pytest tests/test_action_check_run_evidence.py -n 4 --junitxml=check-run-evidence.xml",
+   "time_basis": "JUnit testcase time; original full-suite measurements retained"
+  },
+  {
+   "source": "junit",
+   "measured_at": "40a7122c199b plus the #1222 final review round with issue #1040 validation-message sweep",
+   "report_sha256": "956a28c5ade6503c5bb547d3cc691ce22fa168487760d131ab8d5137d72c7800",
+   "files": {
+    "tests/test_validation_error_messages.py": 6.9
+   },
+   "case_count": 156,
+   "command": "python -m pytest -m \"not perf and not slow\" tests/test_validation_error_messages.py tests/test_agent_mode.py --junitxml=i1040-weights.xml",
+   "time_basis": "JUnit testcase time; original full-suite measurements retained. One test, the package source walk, builds the package index and is 6.8 s of the file; the synthetic cases index only their own source. The same run put the 17 cases #1040 added to tests/test_agent_mode.py at 0.2 s, so that file keeps its full-suite weight"
+  },
+  {
+   "source": "junit",
+   "measured_at": "59835f24a9 plus the #1239 review round with issue #1045 exit-code table (load average ~16, -n 0)",
+   "report_sha256": "a300b2b9c058fbac95f71e7a2a681ceaf8589bfb7a514927a2eceadc5169579c",
+   "files": {
+    "tests/test_exit_codes.py": 21.2
+   },
+   "case_count": 35,
+   "command": "python -m pytest tests/test_exit_codes.py --junitxml=exit-codes.xml",
+   "time_basis": "JUnit testcase time; original full-suite measurements retained"
+  },
+  {
+   "source": "junit",
+   "measured_at": "c184fcbe414f with issue #915 application dogfood increment (review round), on a loaded machine",
+   "report_sha256": "dbbb4307af68b83c7f30e60ec013d074072dd2c54697ce73dfc0d63604a75c37",
+   "files": {
+    "tests/test_action_application_dogfood.py": 35.9
+   },
+   "case_count": 14,
+   "command": "python -m pytest tests/test_action_application_dogfood.py -n 4 --junitxml=dogfood-timing.xml",
+   "time_basis": "JUnit testcase time; original full-suite measurements retained"
+  },
+  {
+   "source": "junit",
+   "measured_at": "0c5d3a0101 with issue #1147 observed-row increment",
+   "report_sha256": "4c0289f23c16510cb2d877d8e26fee0a49b2af0829566fe9c5ebebfd7f1d10ea",
+   "files": {
+    "tests/test_application_observed_rows.py": 36.5
+   },
+   "case_count": 36,
+   "command": "python -m pytest tests/test_application_observed_rows.py --junitxml=application-observed-rows.xml",
+   "time_basis": "JUnit testcase time; original full-suite measurements retained"
+  },
+  {
+   "source": "junit",
+   "measured_at": "8028efc5d559 with issue #1147 list-change increment, on a loaded machine",
+   "report_sha256": "603867ea576a5701d83a856657d7bfdd646e41bb506899597af18ad93bf62ca1",
+   "files": {
+    "tests/test_application_observed_rows.py": 71.3
+   },
+   "case_count": 643,
+   "command": "python -m pytest tests/test_application_list_changes.py tests/test_application_observed_rows.py -n 2 --junitxml=application-list-changes.xml",
+   "time_basis": "JUnit testcase time; original full-suite measurements retained"
+  },
+  {
+   "source": "ci_file_timing",
+   "measured_at": "18e6a032e0b9, CI run 47873473389 suite (1)",
+   "report_sha256": "ec4d2399c26f5330bf6eef670d6895863cc0d0f6efde15958d3b391a391ba2fc",
+   "files": {
+    "tests/test_application_list_changes.py": 338.2
+   },
+   "case_count": 555,
+   "command": "the SHIPGATE_TIMING line the pull-request suite prints for this file",
+   "time_basis": "CI worker seconds under coverage, four workers; the local time without coverage (80.0 s) overfilled its shard"
   }
  ]
 }

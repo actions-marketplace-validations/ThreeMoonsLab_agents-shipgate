@@ -1,6 +1,26 @@
 # Current Agent Contract
 
-Runtime contract v42, unreleased, stops an empty preflight plan from minting
+Runtime contract v43, unreleased, adds exit code `5` to `exit_code_policy`
+(#1045). `apply-patches` already exited `5` when it refused a requested write,
+and the contract had no row for it. The map is now a projection of one
+exit-code table, and its `20` meaning names the advisory `fail_on` match it
+left out. No command's exit code moves; `minimum_control_contract_version`
+stays `21`. The table is in
+[`STABILITY.md` § Exit codes](../STABILITY.md#exit-codes).
+
+Runtime contract v43, extended in place because it is still unreleased, also
+advertises verifier `0.22`, which types the two stops `verify` added in
+1.3.0 (#1071). A run with neither `--base` nor `--no-base` whose base
+detection finds nothing publishes `base_status: "base_unresolved"` instead
+of `"ref_missing"`, so it no longer reads like a named ref missing locally;
+its `diff_status.detail` still begins with the `base_unresolved` token for
+one cycle. A change that removes the configured manifest publishes
+`diff_status.reason: "manifest_removed"` instead of `"not_attempted"`.
+Every route, permission, headline and exit code is unchanged, a `0.21`
+verifier reads as it was published, and `minimum_control_contract_version`
+stays `21`.
+
+Runtime contract v42, new in 1.3.0, stops an empty preflight plan from minting
 authority (#610). Through preflight `0.5` a plan that named nothing to route
 returned the shared `complete` state, whose `permissions` grant `merge` and
 `report_complete`, with no verifier identity behind it. Preflight `0.6` has its
@@ -63,7 +83,7 @@ directory, still refuses its comparison. A `0.20` verifier claiming a partial
 comparison or a `scope` is refused. See
 [the migration note](../STABILITY.md#partial-host-comparison-808).
 
-Unreleased, still contract v42: a plain instruction document (`AGENTS.md`,
+New in 1.3.0, still contract v42: a plain instruction document (`AGENTS.md`,
 `AGENTS.override.md`, `CLAUDE.md`) that both sides read directly and that is
 refused only because it is past the 256 KiB instruction bound is withheld the
 same way (#973): the comparison is `partial`, and the document's own path is
@@ -384,6 +404,12 @@ unchanged. The contract now names the predicate type, both schema versions,
 both schema paths, and the artifact, so a consumer can discover the format
 without reading our source. Full specification:
 [`docs/capability-delta-attestation.md`](capability-delta-attestation.md).
+Beside it, `verify` writes `capability-delta-attestation.v2.json`: the same
+envelope with predicate type
+`https://threemoonslab.com/agents-shipgate/capability-delta/v2`, carrying
+`shipgate.capability_payload/v2`, whose records also publish each tool's
+definition digests. A tool whose description was rewritten is a row there and
+not in the v1 file, which stays frozen.
 
 Read it when you want *what the agent can do after this change* as a portable
 fact — a runtime gateway, a policy engine, a dashboard, another CI system.
@@ -529,7 +555,9 @@ the flag, the verdict, the adoption wording, and the human route are all
 unchanged, and a proven weakening still refuses.
 
 - **What it carries.** The exact `apply-patches` command that writes those
-  answers, plus `questions[]` — open declaration questions, each tagged
+  answers, naming the repository with `--workspace` (`apply-patches` writes
+  only the Shipgate manifest, and only under the workspace it is given or,
+  without one, the directory it runs in), plus `questions[]` — open declaration questions, each tagged
   `authorable_by: "coding_agent" | "human"` — and the two counts
   `agent_authorable` / `human_authorable`, which are the real totals. The list
   is a prefix capped at six rows, ordered human-owned first (a drafted row is
@@ -711,7 +739,8 @@ past what the run evaluated; the route comes from the verifier bytes captured
 inside that read, so a pointer is never reported beside another generation's
 decision. `artifacts[].path` is relative to the directory the command was
 invoked from. `exit_code` reports the CI gate signal, which is
-mode-dependent — in advisory mode a `blocked` decision still exits 0 — so
+mode-dependent — with no `fail_on` in effect, advisory mode exits 0 on a
+`blocked` decision — so
 `permissions.merge` is the only field that answers "may I merge". The full
 `verifier.json` remains the authoritative substrate and is unchanged;
 `verify --json` still emits it.
@@ -806,13 +835,13 @@ Downstream repos generated with
 `init --agent-instructions=default` get the minimal local copy at
 `.shipgate/agent-contract.json`.
 
-- Latest release: `v1.2.0`
-- In-tree runtime: `1.2.0` — see [pyproject.toml](../pyproject.toml)
-- Runtime contract: `42` (minimum control contract: `21`)
+- Latest release: `v1.3.0`
+- In-tree runtime: `1.3.0` — see [pyproject.toml](../pyproject.toml)
+- Runtime contract: `43` (minimum control contract: `21`)
 - Current report schema: `1.0`, frozen, superseding `0.43` — [`docs/report-schema.v1.0.json`](report-schema.v1.0.json); the `1.x` rules are in [`docs/report-1-0-contract.md`](report-1-0-contract.md)
 - Current packet schema: `0.18` — [`docs/packet-schema.v0.18.json`](packet-schema.v0.18.json)
 - Current shared agent result schema: `agent_result_v3` — [`docs/agent-result-schema.v3.json`](agent-result-schema.v3.json)
-- Current verifier schema: `0.21` — [`docs/verifier-schema.v0.21.json`](verifier-schema.v0.21.json) (`0.20` and earlier stay frozen; `0.20` says what each host comparison established, source by source, and `0.21` also names the changed inputs it does not read)
+- Current verifier schema: `0.22` — [`docs/verifier-schema.v0.22.json`](verifier-schema.v0.22.json) (`0.21` and earlier stay frozen; `0.20` says what each host comparison established, source by source, `0.21` also names the changed inputs it does not read, and `0.22` types the no-base and manifest-removed stops)
 - Current verify-run schema: `shipgate.verify_run/v5` — [`docs/verify-run-schema.v5.json`](verify-run-schema.v5.json)
 - Current verification identity schemas: [`plan v1`](verification-plan-schema.v1.json), [`unit result v1`](verification-unit-result-schema.v1.json), [`artifact manifest v1`](verification-artifact-manifest-schema.v1.json), and [`terminal receipt v1`](verification-receipt-schema.v1.json)
 - Current control pointer schema: `shipgate.current_control/v1` — [`docs/current-control-schema.v1.json`](current-control-schema.v1.json)
@@ -824,14 +853,15 @@ Downstream repos generated with
 - Current preflight schema: `0.6` — [`docs/preflight-schema.v0.6.json`](preflight-schema.v0.6.json) (`0.5` and earlier stay frozen; `0.6` adds `planning_only` and denies every permission on every route)
 - Current downstream local agent contract schema: `10`
 - Current capability standard: `0.5` — [`docs/capability-standard.md`](capability-standard.md)
-- Current capability lock schema: `0.8` — [`docs/capability-lock-schema.v0.8.json`](capability-lock-schema.v0.8.json)
-- Current capability lock diff schema: `0.9` — [`docs/capability-lock-diff-schema.v0.9.json`](capability-lock-diff-schema.v0.9.json)
+- Current capability lock schema: `0.9` — [`docs/capability-lock-schema.v0.9.json`](capability-lock-schema.v0.9.json)
+- Current capability lock diff schema: `0.10` — [`docs/capability-lock-diff-schema.v0.10.json`](capability-lock-diff-schema.v0.10.json)
 - Current capability payload schema: `shipgate.capability_payload/v1` — [`docs/capability-payload-schema.v1.json`](capability-payload-schema.v1.json), specified in [`docs/capability-payload.md`](capability-payload.md)
 - Current capability delta attestation: `shipgate.capability_delta_attestation/v1`, predicate type `https://threemoonslab.com/agents-shipgate/capability-delta/v1` — [`docs/capability-delta-attestation-schema.v1.json`](capability-delta-attestation-schema.v1.json), specified in [`docs/capability-delta-attestation.md`](capability-delta-attestation.md)
-- Current attestation schema: `0.5` — [`docs/attestation-schema.v0.5.json`](attestation-schema.v0.5.json)
-- Current registry schema: `0.4` — [`docs/registry-schema.v0.4.json`](registry-schema.v0.4.json)
+- Capability payload and delta attestation v2, emitted beside v1: `shipgate.capability_payload/v2` — [`docs/capability-payload-schema.v2.json`](capability-payload-schema.v2.json) — and `shipgate.capability_delta_attestation/v2`, predicate type `https://threemoonslab.com/agents-shipgate/capability-delta/v2` — [`docs/capability-delta-attestation-schema.v2.json`](capability-delta-attestation-schema.v2.json). v2 adds each tool's definition digests; v1 is unchanged.
+- Current attestation schema: `0.6` — [`docs/attestation-schema.v0.6.json`](attestation-schema.v0.6.json)
+- Current registry schema: `0.6` — [`docs/registry-schema.v0.6.json`](registry-schema.v0.6.json)
 - Current org evidence bundle schema: `shipgate.org_evidence_bundle/v2` — [`docs/org-evidence-bundle-schema.v2.json`](org-evidence-bundle-schema.v2.json)
-- Current host-grants inventory, baseline, and drift schemas: `0.9` — [`inventory`](host-grants-inventory-schema.v0.9.json), [`baseline`](host-grants-baseline-schema.v0.9.json), [`drift`](host-grants-drift-schema.v0.9.json). Version 0.9 adds explicit local OpenShell composition, provider profile provenance and effective-snapshot metadata, and, on a reusable workflow call whose permission ceiling holds a write scope and whose target is in the same repository, `callee_permissions` and `callee_write_scopes` (#921); historical host schemas remain frozen. See [OpenShell support](openshell-support.md) and [workflow token scopes](host-boundary-support.md#workflow-token-scopes).
+- Current host-grants [inventory](host-grants-inventory-schema.v0.10.json) and [baseline](host-grants-baseline-schema.v0.10.json) schemas are `0.10`. They bind direct repository script inputs for Claude Code command settings. The [drift schema](host-grants-drift-schema.v0.9.json) is `0.9` and continues to carry grant changes as objects. Older schemas remain available at their published URLs.
 - Optional OpenShell native trust/evidence schemas: `1` — [`trust`](openshell-native-trust-schema.v1.json), [`evidence`](openshell-native-evidence-schema.v1.json). Only explicit external trust inputs enable local execution; the default remains static. Native containment never grants merge authority. See [OpenShell support](openshell-support.md#optional-native-containment).
 - Current trigger catalog schema: `0.4` — [`docs/triggers.json`](triggers.json)
 - Current governance benchmark catalog schema: `0.2` — [`docs/governance-benchmark-catalog-schema.v0.2.json`](governance-benchmark-catalog-schema.v0.2.json)
@@ -1374,7 +1404,7 @@ agents-shipgate agent handoff --from agents-shipgate-reports/verifier.json --jso
 ```
 
 In `agents-shipgate-reports/verifier.json`, read the fields below (full
-schema [`docs/verifier-schema.v0.21.json`](verifier-schema.v0.21.json)). **Lead
+schema [`docs/verifier-schema.v0.22.json`](verifier-schema.v0.22.json)). **Lead
 with `control.state`.** Every release and merge field below is a mirror or
 deterministic projection of `report.json`; the authorization evaluation is an
 operational overlay and cannot change those fields.
@@ -1389,12 +1419,17 @@ operational overlay and cannot change those fields.
 - `execution` — `"not_run" | "succeeded" | "skipped" | "failed"`.
 - `diff_status` — whether the compared change set was read at all.
   `completeness` is `"complete"` / `"partial"` / `"unavailable"`; `reason` is
-  `null` only when complete, and otherwise `not_attempted`, `refs_missing`,
+  `null` only when complete, and otherwise `not_attempted`, `manifest_removed`
+  (v0.22: verify stopped because the change removes the configured manifest),
+  `refs_missing`,
   `merge_base_missing` (shallow checkout — deepening restores the merge base),
   `unrelated_histories` (no common ancestor exists; no fetch can create one),
   `objects_missing`, `metadata_limit_exceeded`, `body_limit_exceeded`,
   `git_timeout`, or `git_failed`. `remediation` names
   the repair and `fetch_repairable` says whether fetching can perform it.
+  A `refs_missing` stop with `base_status: "base_unresolved"` (v0.22) found no
+  base to compare against; with `base_status: "ref_missing"` a named ref is
+  not available locally.
   **Only `"complete"` licenses reading a negative `trigger` result**; anything
   else means the diff was not read, which is never evidence that a PR is
   unrelated to agent capabilities. `null` means a pre-v0.7 artifact — unknown,
@@ -1672,6 +1707,11 @@ The runtime contract also exposes stable non-gating integration fields:
 `capability_delta_attestation_schema_version`,
 `capability_delta_attestation_schema_path`,
 `capability_delta_predicate_type`, `capability_delta_attestation_artifact`,
+the same six for v2 (`capability_payload_v2_schema_version`,
+`capability_payload_v2_schema_path`,
+`capability_delta_attestation_v2_schema_version`,
+`capability_delta_attestation_v2_schema_path`,
+`capability_delta_predicate_type_v2`, `capability_delta_attestation_v2_artifact`),
 `capability_standard_version`,
 `governance_benchmark_catalog_schema_version`,
 `governance_benchmark_result_schema_version`, and

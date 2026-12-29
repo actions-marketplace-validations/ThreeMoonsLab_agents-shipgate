@@ -22,7 +22,14 @@ from agents_shipgate.core.bounded_io import (
     read_bounded_utf8_stdin,
 )
 from agents_shipgate.core.codex_boundary import parse_unified_diff
-from agents_shipgate.core.errors import AgentsShipgateError, ConfigError, InputParseError
+from agents_shipgate.core.errors import (
+    INTERNAL_VALIDATION_LABEL,
+    AgentsShipgateError,
+    ConfigError,
+    InputParseError,
+    format_exception_text,
+    format_validation_error,
+)
 from agents_shipgate.core.logging import configure_logging
 from agents_shipgate.core.preflight import build_preflight_result
 from agents_shipgate.core.trust_roots import inspect_lexical_path_identity
@@ -121,7 +128,9 @@ def _agent_mode_exit(
 
     emit_agent_mode_error(
         error_kind,
-        message=str(exc),
+        # Input boundaries raise ConfigError or InputParseError with the fields
+        # already described; only the internal-error path hands in a raw one.
+        message=format_exception_text(exc, validation_label=INTERNAL_VALIDATION_LABEL),
         exit_code=exit_code,
         next_action=actions[0].to_legacy_string(),
         next_actions=[action.model_dump(mode="json") for action in actions],
@@ -443,7 +452,8 @@ def preflight(
         # what that flag exists to prevent.
         if verbose:
             logger.exception("unhandled exception")
-        typer.echo(f"Agents Shipgate internal error: {exc}", err=True)
+        detail = format_exception_text(exc, validation_label=INTERNAL_VALIDATION_LABEL)
+        typer.echo(f"Agents Shipgate internal error: {detail}", err=True)
         raise _agent_mode_exit(
             "internal_error",
             exc,
@@ -511,7 +521,7 @@ def _read_capability_request(path: Path | None) -> CapabilityRequestV1 | None:
     try:
         return CapabilityRequestV1.model_validate(payload)
     except ValidationError as exc:
-        raise ConfigError(f"Invalid {source_label}: {exc}") from exc
+        raise ConfigError(format_validation_error(exc, label=f"Invalid {source_label}")) from exc
 
 
 def _read_plan(path: Path) -> PreflightPlanV1:
@@ -533,7 +543,7 @@ def _read_plan(path: Path) -> PreflightPlanV1:
     try:
         return PreflightPlanV1.model_validate(payload)
     except ValidationError as exc:
-        raise ConfigError(f"Invalid {source_label}: {exc}") from exc
+        raise ConfigError(format_validation_error(exc, label=f"Invalid {source_label}")) from exc
 
 
 def _read_base_preflight(path: Path | None) -> AnyPreflightResult | None:
@@ -546,7 +556,7 @@ def _read_base_preflight(path: Path | None) -> AnyPreflightResult | None:
     try:
         return parse_preflight_result(payload)
     except ValidationError as exc:
-        raise ConfigError(f"Invalid {source_label}: {exc}") from exc
+        raise ConfigError(format_validation_error(exc, label=f"Invalid {source_label}")) from exc
 
 
 def _read_json_file_or_stdin(path: Path, *, label: str) -> Any:

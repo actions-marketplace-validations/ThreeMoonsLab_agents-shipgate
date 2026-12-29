@@ -1,4 +1,4 @@
-"""Regenerate the JSON-Schema and check-catalog files under docs/.
+"""Regenerate the JSON Schemas, schema index and check catalog under docs/.
 
 Run from the repo root:
 
@@ -48,20 +48,26 @@ Writes / verifies:
 - docs/org-evidence-bundle-schema.v2.json
                                 (from agents_shipgate.schemas.org_evidence_bundle.
                                  OrgEvidenceBundleArtifactV1)
-- docs/registry-schema.v0.4.json
+- docs/registry-schema.v0.6.json
+- docs/control-map-schema.v0.1.json
+                                (from agents_shipgate.schemas.control_evidence.
+                                 ControlMapV1)
+- docs/control-evidence-schema.v0.1.json
+                                (from agents_shipgate.schemas.control_evidence.
+                                 ControlEvidenceV1)
                                 (from agents_shipgate.schemas.registry.
                                  RegistryQueryResultV1)
-- docs/host-grants-inventory-schema.v0.9.json
+- docs/host-grants-inventory-schema.v0.10.json
                                 (from agents_shipgate.schemas.host_grants.
-                                 HostGrantsInventoryArtifactV9)
-- docs/host-grants-baseline-schema.v0.9.json
-                                (from HostGrantsBaselineArtifactV9)
+                                 HostGrantsInventoryArtifactV10)
+- docs/host-grants-baseline-schema.v0.10.json
+                                (from HostGrantsBaselineArtifactV10)
 - docs/host-grants-drift-schema.v0.9.json
                                 (from HostGrantsDriftArtifactV9)
-- docs/capability-lock-schema.v0.8.json
+- docs/capability-lock-schema.v0.9.json
                                 (from agents_shipgate.schemas.capabilities.
                                  CapabilityLockFileArtifactV1)
-- docs/capability-lock-diff-schema.v0.9.json
+- docs/capability-lock-diff-schema.v0.10.json
                                 (from agents_shipgate.schemas.capabilities.
                                  CapabilityLockDiffArtifactV1)
 - docs/capability-payload-schema.v1.json
@@ -75,6 +81,15 @@ Writes / verifies:
 - docs/capability-delta-attestation-schema.v1.json
                                 (from agents_shipgate.schemas.capability_attestation.
                                  CapabilityDeltaAttestationV1)
+- docs/capability-payload-schema.v2.json
+                                (from agents_shipgate.schemas.capability_payload_v2.
+                                 CapabilityPayloadV2)
+- docs/examples/capability-payload.v2.state.example.json
+- docs/examples/capability-payload.v2.delta.example.json
+- docs/capability-delta-attestation-schema.v2.json
+                                (from agents_shipgate.schemas.capability_attestation_v2.
+                                 CapabilityDeltaAttestationV2)
+- docs/examples/capability-delta-attestation.v2.example.json
 - docs/examples/capability-delta-attestation.v1.example.json
                                 (the same fixture, wrapped as an in-toto
                                  statement; needs a `git` binary for the
@@ -91,6 +106,16 @@ memory (running the same post-processing as ``write``) and compares it to the
 committed file. Drift exits non-zero with a unified diff preview, so a Pydantic
 model edit that forgets to regenerate fails CI fast with an actionable message.
 
+A ``docs/*-schema*.json`` file that a release tag carries is published and
+never rewritten (#1044; see "Published-schema freeze" below). When
+regenerating would change one, the generator writes nothing, exits 1, and says
+the change needs a successor schema version. ``--check`` also reports a
+published file that is missing, unpinned, or no longer matches its pin in
+``scripts/published_schema_pins.json``. ``--pin`` adds the pins a release is
+missing and never changes an existing one:
+
+    python scripts/generate_schemas.py --pin      # release preparation
+
 Tests should import ``build_*_schema`` directly — they return ``(Path, str)``
 tuples without touching disk, so unit tests stay subprocess-free.
 """
@@ -99,11 +124,15 @@ from __future__ import annotations
 
 import argparse
 import difflib
+import fnmatch
+import hashlib
 import json
+import re
+import subprocess
 import sys
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, get_args
+from typing import Any, NamedTuple, get_args
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DOCS = REPO_ROOT / "docs"
@@ -173,6 +202,320 @@ def _emit(target: Path, content: str, *, check_only: bool, drift: list[str]) -> 
     target.write_text(content, encoding="utf-8")
     print(f"Wrote {relative}")
     return True
+
+
+# --- Published-schema freeze (#1044) ----------------------------------------
+#
+# A docs/*-schema*.json file is published once a release tag carries it. Its
+# `$id` is a raw URL consumers fetch and pin by digest, so its bytes never
+# change again: new content goes to a successor schema version
+# (docs/report-1-0-contract.md, rule 3). "Committed equals generated", which is
+# all the drift check proves, cannot show that, so three things hold it:
+#
+# - PINS_PATH records the sha256 of every published file. A deliberate
+#   re-freeze edits a pin, where a reviewer sees it, and is recorded under
+#   `refrozen` when the bytes then differ from a release that shipped them.
+# - `freeze_violations()` derives the published set from the release tags
+#   rather than from a hand list, and reports a published file that is
+#   missing, has no pin, no longer matches its pin, or differs from what the
+#   newest release carrying it published. `--check` runs it, and so does
+#   tests/test_published_schema_freeze.py.
+# - `main()` refuses to rewrite a published or pinned file: when regenerating
+#   would change one, it writes nothing at all and exits 1.
+#
+# Release tags come from git. Where none can be read (a shallow clone, a
+# source archive) the generator falls back to the pin manifest for the
+# published set rather than failing closed. That loses nothing on a commit CI
+# passed: CI fetches tags and fails when a tag-published file has no pin, so
+# there the manifest names every published file. The two checks that need the
+# tags themselves (a missing pin, the newest release's bytes) are skipped with
+# a note; the freeze tests, which need them, fail instead.
+#
+# While the package version has no tag yet (release preparation: the version
+# is bumped, the tag not cut), every schema document on disk is about to be
+# published, so every one must be pinned before the tag exists. `--pin` adds
+# those pins.
+
+_PINS_SHOWN = "scripts/published_schema_pins.json"
+PINS_PATH = REPO_ROOT / _PINS_SHOWN
+SCHEMA_DOCUMENT_GLOB = "*-schema*.json"
+_RELEASE_TAG = re.compile(r"v\d+\.\d+\.\d+\S*")
+
+
+def is_schema_document(name: str) -> bool:
+    return fnmatch.fnmatchcase(name, SCHEMA_DOCUMENT_GLOB)
+
+
+class SchemaPins(NamedTuple):
+    #: basename -> sha256 of the bytes a published file keeps.
+    sha256: dict[str, str]
+    #: basename -> the release tag whose bytes the pinned bytes deliberately
+    #: differ from (an owner decision recorded in the manifest).
+    refrozen: dict[str, str]
+
+
+def load_schema_pins(path: Path | None = None) -> SchemaPins:
+    source = path or PINS_PATH
+    payload = json.loads(source.read_text(encoding="utf-8"))
+    sha256 = payload["sha256"]
+    refrozen = {name: entry["differs_from_release"] for name, entry in payload["refrozen"].items()}
+    malformed = sorted(
+        name
+        for name, digest in sha256.items()
+        if not (is_schema_document(name) and re.fullmatch(r"[0-9a-f]{64}", str(digest)))
+    )
+    if malformed or not set(refrozen) <= set(sha256):
+        raise ValueError(
+            f"{source}: malformed pins {malformed}, or a re-frozen file without a pin "
+            f"{sorted(set(refrozen) - set(sha256))}"
+        )
+    return SchemaPins(sha256=dict(sha256), refrozen=refrozen)
+
+
+def _add_schema_pins(new: dict[str, str], path: Path | None = None) -> None:
+    target = path or PINS_PATH
+    payload = json.loads(target.read_text(encoding="utf-8"))
+    overlap = sorted(set(new) & set(payload["sha256"]))
+    if overlap:
+        raise ValueError(f"--pin never changes an existing pin: {overlap}")
+    payload["sha256"] = dict(sorted({**payload["sha256"], **new}.items()))
+    target.write_text(_canonical_json(payload), encoding="utf-8")
+
+
+class ReleaseTags(NamedTuple):
+    #: Every release tag read, oldest first.
+    names: tuple[str, ...]
+    #: basename -> {tag: git blob id}, oldest tag first, for each
+    #: docs/*-schema*.json any release tag carries.
+    schema_blobs: dict[str, dict[str, str]]
+
+    def newest(self, name: str) -> tuple[str, str]:
+        tag, blob = list(self.schema_blobs[name].items())[-1]
+        return tag, blob
+
+    def pending(self, version: str) -> str | None:
+        """The tag ``version`` will be released under, while it does not exist."""
+
+        from packaging.version import Version
+
+        if any(Version(tag[1:]) == Version(version) for tag in self.names):
+            return None
+        return f"v{version}"
+
+
+def read_release_tags(repo_root: Path | None = None) -> ReleaseTags | None:
+    """The release tags of this checkout and the schema documents each carries.
+
+    None when no release tag can be read: no git, a directory that is not this
+    repository's own checkout, or a clone that fetched no tags.
+    """
+
+    from packaging.version import InvalidVersion, Version
+
+    root = (repo_root or REPO_ROOT).resolve()
+
+    def git(*args: str) -> str | None:
+        try:
+            completed = subprocess.run(
+                ["git", "-C", str(root), *args], capture_output=True, text=True, check=False
+            )
+        except OSError:
+            return None
+        return completed.stdout if completed.returncode == 0 else None
+
+    toplevel = git("rev-parse", "--show-toplevel")
+    if toplevel is None or Path(toplevel.strip()).resolve() != root:
+        return None
+    listing = git("tag", "--list", "v*")
+    if listing is None:
+        return None
+    versions: dict[str, Version] = {}
+    for tag in listing.split():
+        if not _RELEASE_TAG.fullmatch(tag):
+            continue
+        try:
+            versions[tag] = Version(tag[1:])
+        except InvalidVersion:
+            continue
+    if not versions:
+        return None
+    names = tuple(sorted(versions, key=versions.__getitem__))
+    schema_blobs: dict[str, dict[str, str]] = {}
+    for tag in names:
+        tree = git("ls-tree", tag, "--", "docs/")
+        if tree is None:
+            return None
+        for line in tree.splitlines():
+            meta, _, path = line.partition("\t")
+            _mode, kind, blob = meta.split()
+            name = path.removeprefix("docs/")
+            if kind == "blob" and "/" not in name and is_schema_document(name):
+                schema_blobs.setdefault(name, {})[tag] = blob
+    return ReleaseTags(names=names, schema_blobs=schema_blobs)
+
+
+def _git_blob_id(data: bytes, *, like: str) -> str:
+    """Git's object id for ``data`` as a blob, in the hash ``like`` uses."""
+
+    header = b"blob %d\0" % len(data)
+    digest = hashlib.sha256 if len(like) == 64 else hashlib.sha1
+    return digest(header + data).hexdigest()
+
+
+class FreezeViolation(NamedTuple):
+    #: missing | unpinned | changed | differs_from_release
+    kind: str
+    name: str
+    message: str
+
+
+_SUCCESSOR_ROUTE = (
+    "A published schema keeps its bytes forever (docs/report-1-0-contract.md, "
+    "rule 3): put the change in a successor schema version and leave this file "
+    "as it is."
+)
+
+
+def freeze_violations(
+    *,
+    docs: Path | None = None,
+    pins: SchemaPins | None = None,
+    tags: ReleaseTags | None,
+    version: str,
+) -> list[FreezeViolation]:
+    """Every way the published schema documents in ``docs`` break the freeze.
+
+    The published set is every file a release tag carries, every pinned file
+    and, while ``version`` has no tag yet, every schema document on disk. With
+    ``tags=None`` only the pins can be checked.
+    """
+
+    docs = docs or DOCS
+    pins = pins or load_schema_pins()
+    published: dict[str, str] = {name: "pinned" for name in pins.sha256}
+    pending = tags.pending(version) if tags is not None else None
+    if tags is not None:
+        for name in tags.schema_blobs:
+            published[name] = f"published at {tags.newest(name)[0]}"
+        if pending is not None:
+            for path in docs.glob(SCHEMA_DOCUMENT_GLOB):
+                published.setdefault(
+                    path.name,
+                    f"about to be published at {pending}: the package version "
+                    "has no release tag yet",
+                )
+    violations: list[FreezeViolation] = []
+    for name, where in sorted(published.items()):
+        path = docs / name
+        if not path.is_file():
+            violations.append(
+                FreezeViolation(
+                    "missing",
+                    name,
+                    f"docs/{name}: {where}, but missing. A published schema URL "
+                    "never goes away.",
+                )
+            )
+            continue
+        data = path.read_bytes()
+        pin = pins.sha256.get(name)
+        if pin is None:
+            violations.append(
+                FreezeViolation(
+                    "unpinned",
+                    name,
+                    f"docs/{name}: {where}, but has no pin in "
+                    f"{_PINS_SHOWN}. Add it with "
+                    "`python scripts/generate_schemas.py --pin`.",
+                )
+            )
+        elif hashlib.sha256(data).hexdigest() != pin:
+            violations.append(
+                FreezeViolation(
+                    "changed",
+                    name,
+                    f"docs/{name}: {where}, and its bytes no longer match its pin. "
+                    + _SUCCESSOR_ROUTE,
+                )
+            )
+        if tags is not None and name in tags.schema_blobs:
+            tag, blob = tags.newest(name)
+            if _git_blob_id(data, like=blob) != blob and pins.refrozen.get(name) != tag:
+                violations.append(
+                    FreezeViolation(
+                        "differs_from_release",
+                        name,
+                        f"docs/{name}: differs from the bytes {tag} published "
+                        f"(`git diff {tag} -- docs/{name}`). " + _SUCCESSOR_ROUTE
+                        + " Keeping these bytes instead is an owner decision, "
+                        "recorded under `refrozen` in the pin manifest.",
+                    )
+                )
+    return violations
+
+
+_RELEASE_TAGS_UNAVAILABLE = (
+    "note: no release tag can be read here (a shallow clone or a source "
+    "archive), so the published set is the pin manifest alone, "
+    f"{_PINS_SHOWN}. CI fetches tags and checks the "
+    "manifest names every file a release carries; `git fetch --tags` to check "
+    "it here.\n"
+)
+
+_PYDANTIC_HINT = (
+    "If no model changed, compare the installed pydantic with constraints/dev.txt: "
+    "the committed schemas are rendered by the locked pydantic, and another "
+    "version renders some of them differently (#1088)."
+)
+
+
+def _frozen_rewrites(
+    outputs: list[tuple[Path, str]], *, pins: SchemaPins, tags: ReleaseTags | None
+) -> dict[str, str]:
+    """Each published or pinned schema document regenerating would rewrite, and why.
+
+    The bytes a frozen file must keep are its pin, or its committed bytes while
+    it has none yet.
+    """
+
+    frozen = set(pins.sha256) | (set(tags.schema_blobs) if tags is not None else set())
+    refusals: dict[str, str] = {}
+    for target, content in outputs:
+        name = target.name
+        if name not in frozen or not is_schema_document(name):
+            continue
+        generated = content.encode("utf-8")
+        pin = pins.sha256.get(name)
+        if pin is not None:
+            if hashlib.sha256(generated).hexdigest() == pin:
+                continue
+            kept = target.read_text(encoding="utf-8") if target.is_file() else ""
+        elif target.is_file():
+            kept = target.read_text(encoding="utf-8")
+            if kept == content:
+                continue
+        else:
+            kept = ""
+        where = (
+            f"published at {tags.newest(name)[0]}"
+            if tags is not None and name in tags.schema_blobs
+            else f"pinned in {_PINS_SHOWN}"
+        )
+        diff_lines = list(
+            difflib.unified_diff(
+                kept.splitlines(keepends=True),
+                content.splitlines(keepends=True),
+                fromfile=f"docs/{name} (kept)",
+                tofile=f"docs/{name} (generated)",
+                n=2,
+            )
+        )
+        refusals[name] = (
+            f"docs/{name}: {where}; regenerating it would change its bytes. "
+            f"{_SUCCESSOR_ROUTE} {_PYDANTIC_HINT}\n"
+            + "".join(diff_lines[:_DIFF_PREVIEW_LINES])
+        )
+    return refusals
 
 
 def build_manifest_schema() -> tuple[Path, str]:
@@ -1234,7 +1577,10 @@ def build_checks_catalog() -> tuple[Path, str]:
         ),
         "title": "Agents Shipgate Check Catalog",
         "description": (
-            "Machine-readable catalog of built-in checks. Generated from "
+            "Machine-readable catalog of built-in check IDs. Each entry's "
+            "lifecycle says whether it is an active check, a deprecated one "
+            "that emits no new findings, or a projection ID that labels a PR "
+            "annotation or SARIF row and is never a finding. Generated from "
             "agents_shipgate.checks.registry.check_catalog(). Do not edit by hand."
         ),
         "checks": [check.model_dump(mode="json") for check in check_catalog(plugins_enabled=False)],
@@ -1858,6 +2204,11 @@ _CAPABILITY_OPTIONAL_PROPERTIES: dict[str, frozenset[str]] = {
 }
 
 
+#: Scratch state for :func:`_postprocess_capability_payload`: which v1 names it
+#: aliased to a v2 definition while it ran.
+_ALIASED_PAYLOAD_DEFS: dict[str, bool] = {}
+
+
 def _postprocess_capability_payload(schema: dict[str, Any]) -> None:
     """Push every constraint JSON Schema *can* express into the published file.
 
@@ -1871,6 +2222,21 @@ def _postprocess_capability_payload(schema: dict[str, Any]) -> None:
     """
 
     defs = schema["$defs"]
+    # One post-processor for both payload versions. v2 subclasses the v1 models
+    # it widens, so their definitions are named ``…V2``; every model v2 shares
+    # with v1 keeps its name.
+    for widened in (
+        "CapabilityRecordTransitionEntry",
+        "CapabilityDeltaSubject",
+        "CapabilityRecord",
+        "CapabilityStateSubject",
+    ):
+        if widened not in defs and f"{widened}V2" in defs:
+            defs[widened] = defs[f"{widened}V2"]
+            aliased = True
+        else:
+            aliased = False
+        _ALIASED_PAYLOAD_DEFS[widened] = aliased
 
     def not_null(field: str) -> dict[str, Any]:
         return {"properties": {field: {"not": {"type": "null"}}}}
@@ -2082,6 +2448,23 @@ def _postprocess_capability_payload(schema: dict[str, Any]) -> None:
         # published schemas cannot express different rules for the same object.
         if name in defs:
             defs[name]["properties"][field]["uniqueItems"] = True
+
+    # The aliases above point at the same dict as their ``…V2`` definition, so
+    # every rule written through the v1 name landed on the v2 definition. Drop
+    # the alias names again: the published v2 schema names only what it has.
+    for widened, aliased in _ALIASED_PAYLOAD_DEFS.items():
+        if aliased:
+            del defs[widened]
+    _ALIASED_PAYLOAD_DEFS.clear()
+
+    # v2: a record states its whole definition or none of it.
+    digests_v2 = defs.get("CapabilityDigestsV2")
+    if digests_v2 is not None:
+        parts = ("annotations_hash", "description_hash", "output_schema_hash")
+        digests_v2["anyOf"] = [
+            {"properties": {part: {"type": "string"} for part in parts}},
+            {"properties": {part: {"type": "null"} for part in parts}},
+        ]
 
     # Every object in the published schema requires every property it declares.
     # A field with a schema default drops out of `required`, and a wire format
@@ -2338,6 +2721,130 @@ def build_capability_delta_attestation_example() -> tuple[Path, str]:
     return target, _canonical_json(attestation_json(attestation))
 
 
+def build_capability_payload_v2_schema() -> tuple[Path, str]:
+    """Generate the v2 capability payload schema: v1 plus definition digests."""
+
+    from agents_shipgate.schemas.capability_payload_v2 import (
+        CAPABILITY_PAYLOAD_V2_SCHEMA_VERSION,
+        CapabilityPayloadV2,
+    )
+
+    schema = CapabilityPayloadV2.model_json_schema()
+    _postprocess_capability_payload(schema)
+    schema["$id"] = (
+        "https://raw.githubusercontent.com/ThreeMoonsLab/agents-shipgate/"
+        "main/docs/capability-payload-schema.v2.json"
+    )
+    schema["$schema"] = "https://json-schema.org/draft/2020-12/schema"
+    schema["title"] = "Agents Shipgate Capability Payload v2"
+    schema["description"] = (
+        "Frozen JSON Schema for "
+        f"{CAPABILITY_PAYLOAD_V2_SCHEMA_VERSION} — shipgate.capability_payload/v1 "
+        "plus each tool's published definition: every record's digests carry "
+        "description_hash, output_schema_hash and annotations_hash (null "
+        "together when the evidence states no definition), and "
+        "changed_dimensions may name them. Generated from "
+        "agents_shipgate.schemas.capability_payload_v2.CapabilityPayloadV2. "
+        "VALIDATION IS TWO STAGES, exactly as for v1: this file is stage one, "
+        "and the recomputation rules in docs/capability-payload.md are stage "
+        "two. v1 stays published and frozen. It is non-gating and is not part "
+        "of report.json; release_decision.decision remains the only gate."
+    )
+    target = DOCS / "capability-payload-schema.v2.json"
+    return target, _canonical_json(schema)
+
+
+def build_capability_payload_v2_state_example() -> tuple[Path, str]:
+    """Generate the worked v2 state-view example from the shipped sample."""
+
+    from agents_shipgate.core.capability_payload import project_capability_state
+
+    base_facts, _ = _capability_payload_example_facts()
+    payload = project_capability_state(
+        base_facts, ref="samples/ai_generated_refund_pr", version=2
+    )
+    target = DOCS / "examples" / "capability-payload.v2.state.example.json"
+    return target, _canonical_json(payload.model_dump(mode="json"))
+
+
+def build_capability_payload_v2_delta_example() -> tuple[Path, str]:
+    """Generate the worked v2 delta-view example from the shipped sample."""
+
+    from agents_shipgate.core.capability_payload import project_capability_delta
+
+    base_facts, head_facts = _capability_payload_example_facts()
+    payload = project_capability_delta(
+        base_facts,
+        head_facts,
+        base_ref="samples/ai_generated_refund_pr",
+        head_ref="samples/ai_generated_refund_pr/_head",
+        version=2,
+    )
+    target = DOCS / "examples" / "capability-payload.v2.delta.example.json"
+    return target, _canonical_json(payload.model_dump(mode="json"))
+
+
+def build_capability_delta_attestation_v2_schema() -> tuple[Path, str]:
+    """Generate the v2 in-toto delta-attestation schema."""
+
+    from agents_shipgate.schemas.capability_attestation import GIT_OBJECT_PATTERN
+    from agents_shipgate.schemas.capability_attestation_v2 import (
+        CAPABILITY_DELTA_ATTESTATION_V2_SCHEMA_VERSION,
+        CAPABILITY_DELTA_PREDICATE_TYPE_V2,
+        CapabilityDeltaAttestationV2,
+    )
+
+    schema = CapabilityDeltaAttestationV2.model_json_schema()
+    _postprocess_capability_payload(schema)
+    digest = schema["$defs"]["CapabilityDeltaSubjectDigest"]["properties"]["gitCommit"]
+    digest.pop("anyOf", None)
+    digest.pop("default", None)
+    digest["type"] = "string"
+    digest["pattern"] = GIT_OBJECT_PATTERN
+    schema["$id"] = (
+        "https://raw.githubusercontent.com/ThreeMoonsLab/agents-shipgate/"
+        "main/docs/capability-delta-attestation-schema.v2.json"
+    )
+    schema["$schema"] = "https://json-schema.org/draft/2020-12/schema"
+    schema["title"] = "Agents Shipgate Capability Delta Attestation v2"
+    schema["description"] = (
+        "Frozen JSON Schema for an in-toto Statement carrying "
+        f"{CAPABILITY_DELTA_ATTESTATION_V2_SCHEMA_VERSION}. predicateType is "
+        f"{CAPABILITY_DELTA_PREDICATE_TYPE_V2}, and `predicate.delta` is the "
+        "shipgate.capability_payload/v2 delta view, which publishes each tool's "
+        "definition digests. The envelope rules are v1's: the attested subject's "
+        "gitTree equals predicate.delta.head.ref, both refs are git object ids, "
+        "and the statement is emitted unsigned. VALIDATION IS TWO STAGES; see "
+        "docs/capability-payload.md. It is non-gating: "
+        "release_decision.decision remains the only release gate."
+    )
+    target = DOCS / "capability-delta-attestation-schema.v2.json"
+    return target, _canonical_json(schema)
+
+
+def build_capability_delta_attestation_v2_example() -> tuple[Path, str]:
+    """Generate the worked v2 attestation from the shipped sample."""
+
+    from agents_shipgate.core.capability_attestation import (
+        project_capability_delta_attestation,
+    )
+    from agents_shipgate.schemas.capability_attestation import attestation_json
+
+    base_facts, head_facts = _capability_payload_example_facts()
+    base_tree, head_tree = _capability_payload_example_trees()
+    attestation = project_capability_delta_attestation(
+        base_facts,
+        head_facts,
+        subject_name="samples/ai_generated_refund_pr",
+        base_tree_sha=base_tree,
+        head_tree_sha=head_tree,
+        head_commit_sha=None,
+        version=2,
+    )
+    target = DOCS / "examples" / "capability-delta-attestation.v2.example.json"
+    return target, _canonical_json(attestation_json(attestation))
+
+
 def build_governance_benchmark_catalog_schema() -> tuple[Path, str]:
     """Generate the stable governance-benchmark catalog schema."""
 
@@ -2464,6 +2971,60 @@ def build_registry_schema() -> tuple[Path, str]:
     return target, _canonical_json(schema)
 
 
+def build_control_map_schema() -> tuple[Path, str]:
+    """Generate the control-map input schema (docs/control-maps/*.yaml)."""
+
+    from agents_shipgate.schemas.control_evidence import (
+        CONTROL_MAP_SCHEMA_VERSION,
+        ControlMapV1,
+    )
+
+    schema = ControlMapV1.model_json_schema()
+    schema["$id"] = (
+        "https://raw.githubusercontent.com/ThreeMoonsLab/agents-shipgate/"
+        f"main/docs/control-map-schema.v{CONTROL_MAP_SCHEMA_VERSION}.json"
+    )
+    schema["$schema"] = "https://json-schema.org/draft/2020-12/schema"
+    schema["title"] = f"Agents Shipgate Control Map v{CONTROL_MAP_SCHEMA_VERSION}"
+    schema["description"] = (
+        "JSON Schema for a control map read by agents-shipgate registry report "
+        "--control-map: per evidence item of a framework, which registry row "
+        "kinds bear on it and which of the engine's gap rules apply. A map "
+        "arranges evidence; it judges no control."
+    )
+    target = DOCS / f"control-map-schema.v{CONTROL_MAP_SCHEMA_VERSION}.json"
+    return target, _canonical_json(schema)
+
+
+def build_control_evidence_schema() -> tuple[Path, str]:
+    """Generate the control-evidence extract schema."""
+
+    from agents_shipgate.schemas.control_evidence import (
+        CONTROL_EVIDENCE_SCHEMA_VERSION,
+        ControlEvidenceV1,
+    )
+
+    schema = ControlEvidenceV1.model_json_schema()
+    schema["$id"] = (
+        "https://raw.githubusercontent.com/ThreeMoonsLab/agents-shipgate/"
+        f"main/docs/control-evidence-schema.v{CONTROL_EVIDENCE_SCHEMA_VERSION}.json"
+    )
+    schema["$schema"] = "https://json-schema.org/draft/2020-12/schema"
+    schema["title"] = (
+        f"Agents Shipgate Control Evidence v{CONTROL_EVIDENCE_SCHEMA_VERSION}"
+    )
+    schema["description"] = (
+        "JSON Schema for control-evidence.json, written by agents-shipgate "
+        "registry report --control-map: for one audit window, the registry rows "
+        "cited per evidence item, their counts, and every gap the map's rules "
+        "find, with the extract that recomputes them. It states rows, counts and "
+        "gaps and judges no control; release_decision.decision remains the only "
+        "release gate."
+    )
+    target = DOCS / f"control-evidence-schema.v{CONTROL_EVIDENCE_SCHEMA_VERSION}.json"
+    return target, _canonical_json(schema)
+
+
 def build_org_evidence_bundle_schema() -> tuple[Path, str]:
     """Generate the organization evidence bundle schema."""
 
@@ -2494,10 +3055,10 @@ def build_host_grants_inventory_schema() -> tuple[Path, str]:
 
     from agents_shipgate.schemas.host_grants import (
         HOST_GRANTS_INVENTORY_SCHEMA_VERSION,
-        HostGrantsInventoryArtifactV9,
+        HostGrantsInventoryArtifactV10,
     )
 
-    schema = HostGrantsInventoryArtifactV9.model_json_schema()
+    schema = HostGrantsInventoryArtifactV10.model_json_schema()
     minor = HOST_GRANTS_INVENTORY_SCHEMA_VERSION
     schema["$id"] = (
         "https://raw.githubusercontent.com/ThreeMoonsLab/agents-shipgate/"
@@ -2518,10 +3079,10 @@ def build_host_grants_baseline_schema() -> tuple[Path, str]:
 
     from agents_shipgate.schemas.host_grants import (
         HOST_GRANTS_BASELINE_SCHEMA_VERSION,
-        HostGrantsBaselineArtifactV9,
+        HostGrantsBaselineArtifactV10,
     )
 
-    schema = HostGrantsBaselineArtifactV9.model_json_schema()
+    schema = HostGrantsBaselineArtifactV10.model_json_schema()
     minor = HOST_GRANTS_BASELINE_SCHEMA_VERSION
     schema["$id"] = (
         "https://raw.githubusercontent.com/ThreeMoonsLab/agents-shipgate/"
@@ -3015,10 +3576,20 @@ BUILDERS: tuple[tuple[str, Callable[[], tuple[Path, str]]], ...] = (
         "capability_delta_attestation_example",
         build_capability_delta_attestation_example,
     ),
+    ("capability_payload_v2", build_capability_payload_v2_schema),
+    ("capability_payload_v2_state_example", build_capability_payload_v2_state_example),
+    ("capability_payload_v2_delta_example", build_capability_payload_v2_delta_example),
+    ("capability_delta_attestation_v2", build_capability_delta_attestation_v2_schema),
+    (
+        "capability_delta_attestation_v2_example",
+        build_capability_delta_attestation_v2_example,
+    ),
     ("attestation", build_attestation_schema),
     ("org_governance", build_org_governance_schema),
     ("org_evidence_bundle", build_org_evidence_bundle_schema),
     ("registry", build_registry_schema),
+    ("control_map", build_control_map_schema),
+    ("control_evidence", build_control_evidence_schema),
     ("host_grants_inventory", build_host_grants_inventory_schema),
     ("host_grants_baseline", build_host_grants_baseline_schema),
     ("host_grants_drift", build_host_grants_drift_schema),
@@ -3031,29 +3602,168 @@ BUILDERS: tuple[tuple[str, Callable[[], tuple[Path, str]]], ...] = (
 )
 
 
+_SCHEMA_INDEX_TOPICS = {
+    "manifest": ("`init --write`", "manifest-v0.1.md"),
+    "report": ("`scan` and `verify`", "report-1-0-contract.md"),
+    "policy_pack": ("Policy input to `scan` and `verify`", "policy-packs.md"),
+    "packet": ("`scan` and `verify` evidence packets", "agent-contract-current.md"),
+    "verifier": ("`verify --json`", "verification-reproducibility.md"),
+    "verify_run": ("`verify`", "verification-reproducibility.md"),
+    "verification_plan": ("`verification prepare`", "verification-reproducibility.md"),
+    "verification_unit_result": ("`verification worker`", "verification-reproducibility.md"),
+    "verification_artifact_manifest": ("`verification assemble`", "verification-reproducibility.md"),
+    "verification_receipt": ("`verify` and `verification assemble`", "verification-reproducibility.md"),
+    "current_control": ("`scan` and `verify`", "agent-contract-current.md"),
+    "agent_control_envelope": ("`agent control`, `check`, `verify` and setup commands", "agent-contract-current.md"),
+    "human_authorization": ("`authorization request` and external signers", "verification-reproducibility.md"),
+    "human_review_request": ("`verify`", "human-review-request.md"),
+    "human_review_decision": ("External signers and the review evaluator", "human-review-decision.md"),
+    "agent_handoff": ("`verify` and `verification assemble`", "agent-contract-current.md"),
+    "agent_result": ("Local and MCP control tools", "mcp-server.md"),
+    "agent_boundary_result": ("`check --format agent-boundary-json`", "host-boundary-support.md"),
+    "preflight": ("`preflight --json`", "agent-contract-current.md"),
+    "capability_lock": ("`verify` and `capability export`", "capability-standard.md"),
+    "capability_lock_diff": ("`verify` and `capability diff`", "capability-standard.md"),
+    "capability_payload": ("Capability state and delta exports", "capability-payload.md"),
+    "capability_delta_attestation": ("Capability delta export", "capability-delta-attestation.md"),
+    "capability_payload_v2": ("Capability state and delta exports with definition digests", "capability-payload.md"),
+    "capability_delta_attestation_v2": ("Capability delta export with definition digests", "capability-delta-attestation.md"),
+    "attestation": ("`attest`", "verification-reproducibility.md"),
+    "org_governance": ("`org status --json`", "organization.md"),
+    "org_evidence_bundle": ("`org bundle --json`", "organization.md"),
+    "registry": ("`registry query --json`", "post-approval-monitoring.md"),
+    "control_map": ("Mapping input to `registry report --control-map`", "control-evidence.md"),
+    "control_evidence": ("`registry report --control-map`", "control-evidence.md"),
+    "host_grants_inventory": ("`audit --host --json`", "host-boundary-support.md"),
+    "host_grants_baseline": ("`audit --host --save-baseline`", "host-boundary-support.md"),
+    "host_grants_drift": ("`audit --host --drift --json`", "host-boundary-support.md"),
+    "openshell_native_trust": ("OpenShell proof configuration input to `verify`", "openshell-support.md"),
+    "openshell_native_evidence": ("Native OpenShell prover output", "openshell-support.md"),
+    "governance_benchmark_catalog": ("Governance benchmark input", "governance-benchmark.md"),
+    "governance_benchmark_result": ("Governance benchmark result", "governance-benchmark.md"),
+}
+_SCHEMA_VERSION_SUFFIX = re.compile(r"[.-](v\d+(?:\.\d+)*)\.json$")
+
+
+def build_schema_index(outputs: list[tuple[str, tuple[Path, str]]]) -> tuple[Path, str]:
+    """Index the schemas generated by this checkout."""
+    rows = []
+    for name, (path, content) in outputs:
+        if name != "manifest" and not is_schema_document(path.name):
+            continue
+        version = _SCHEMA_VERSION_SUFFIX.search(path.name)
+        if version is None or name not in _SCHEMA_INDEX_TOPICS:
+            raise ValueError(f"Add schema index metadata for {name} ({path.name}).")
+        usage, guide = _SCHEMA_INDEX_TOPICS[name]
+        title = json.loads(content)["title"].removeprefix("Agents Shipgate ")
+        title = re.sub(r" v\d+(?:\.\d+)*$", "", title)
+        rows.append((title, f"| {title} | [`{version[1]}`]({path.name}) | {usage} | [Guide]({guide}) |"))
+    lines = [
+        "# JSON Schema index",
+        "",
+        "<!-- Generated by scripts/generate_schemas.py. -->",
+        "",
+        "Find the schema for an artifact produced or read by this checkout. Use the",
+        "version declared by the artifact when validating output from an earlier",
+        "release. See [historical references](INDEX.md#reference) and the",
+        "[stability contract and migration notes](../STABILITY.md).",
+        "",
+        "| Contract | Schema | Producer or input | Documentation |",
+        "| --- | --- | --- | --- |",
+        *(line for _title, line in sorted(rows, key=lambda row: row[0].casefold())),
+        "",
+    ]
+    return DOCS / "schemas.md", "\n".join(lines)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="generate_schemas",
         description=(
             "Regenerate docs/*.json schemas (default) or verify they match the "
-            "current Pydantic models (--check)."
+            "current Pydantic models (--check). A published schema document is "
+            "never rewritten: a change to one needs a successor schema version."
         ),
     )
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
         "--check",
         action="store_true",
-        help="Verify committed schemas match the generators; exit 1 on drift.",
+        help=(
+            "Verify committed schemas match the generators and published ones "
+            "match their pins; exit 1 on drift."
+        ),
+    )
+    mode.add_argument(
+        "--pin",
+        action="store_true",
+        help=(
+            "Pin every published schema document that has no pin yet; while the "
+            "package version has no release tag, that is every schema document. "
+            "Never changes an existing pin. Needs release tags, and refuses while "
+            "anything drifts."
+        ),
     )
     args = parser.parse_args(argv)
 
-    DOCS.mkdir(parents=True, exist_ok=True)
-    (DOCS / "examples").mkdir(parents=True, exist_ok=True)
-    drift: list[str] = []
-    for _name, builder in BUILDERS:
-        target, content = builder()
-        _emit(target, content, check_only=args.check, drift=drift)
+    from agents_shipgate import __version__
 
-    if args.check and drift:
+    built = [(name, builder()) for name, builder in BUILDERS]
+    outputs = [output for _name, output in built]
+    if built:
+        outputs.append(build_schema_index(built))
+    pins = load_schema_pins()
+    tags = read_release_tags()
+    if tags is None:
+        sys.stderr.write(_RELEASE_TAGS_UNAVAILABLE)
+    refusals = _frozen_rewrites(outputs, pins=pins, tags=tags)
+
+    if not (args.check or args.pin):
+        if refusals:
+            sys.stderr.write("\n".join(refusals.values()))
+            sys.stderr.write(
+                f"\n\nRefused: regenerating would change {len(refusals)} published "
+                "schema file(s). Nothing was written.\n"
+            )
+            return 1
+        DOCS.mkdir(parents=True, exist_ok=True)
+        (DOCS / "examples").mkdir(parents=True, exist_ok=True)
+        for target, content in outputs:
+            _emit(target, content, check_only=False, drift=[])
+        return 0
+
+    drift: list[str] = []
+    for target, content in outputs:
+        if target.name not in refusals:
+            _emit(target, content, check_only=True, drift=drift)
+    violations = freeze_violations(pins=pins, tags=tags, version=__version__)
+    frozen = list(refusals.values()) + [
+        violation.message
+        for violation in violations
+        if not (args.pin and violation.kind == "unpinned")
+    ]
+
+    if args.pin:
+        if tags is None:
+            frozen.append("--pin needs the release tags: run `git fetch --tags`.")
+        if drift or frozen:
+            sys.stderr.write("\n".join(drift + frozen))
+            sys.stderr.write("\n\nNothing was pinned.\n")
+            return 1
+        new = {
+            violation.name: hashlib.sha256((DOCS / violation.name).read_bytes()).hexdigest()
+            for violation in violations
+            if violation.kind == "unpinned"
+        }
+        if not new:
+            print("Every published schema document is already pinned.")
+            return 0
+        _add_schema_pins(new)
+        for name in sorted(new):
+            print(f"Pinned docs/{name}")
+        return 0
+
+    if drift:
         sys.stderr.write("\n".join(drift))
         sys.stderr.write(
             "\n\nSchema drift detected in "
@@ -3061,8 +3771,13 @@ def main(argv: list[str] | None = None) -> int:
             "  python scripts/generate_schemas.py\n"
             "  git add docs/ && git commit\n"
         )
-        return 1
-    return 0
+    if frozen:
+        sys.stderr.write("\n" + "\n".join(frozen))
+        sys.stderr.write(
+            f"\n\n{len(frozen)} published schema problem(s). Regenerating does not "
+            "resolve these: a published file keeps its bytes.\n"
+        )
+    return 1 if drift or frozen else 0
 
 
 if __name__ == "__main__":

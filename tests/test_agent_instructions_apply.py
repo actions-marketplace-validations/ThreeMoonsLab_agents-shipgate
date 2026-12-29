@@ -191,7 +191,7 @@ def test_claude_command_current_file_matches_renderer() -> None:
 def test_local_contract_renderer_has_required_fields() -> None:
     payload = json.loads(render_local_contract_file())
     assert payload["schema_version"] == "10"
-    assert payload["contract_version"] == "42"
+    assert payload["contract_version"] == "43"
     assert "verify_local" not in payload["primary_commands"]
     assert payload["primary_commands"]["verify_pr"].startswith("agents-shipgate verify")
     assert payload["commands"]["verify_local"].startswith("agents-shipgate verify")
@@ -201,12 +201,12 @@ def test_local_contract_renderer_has_required_fields() -> None:
     assert payload["current_control_artifact"] == (
         "agents-shipgate-reports/current-control.json"
     )
-    assert payload["attestation_schema_version"] == "0.5"
-    assert payload["registry_schema_version"] == "0.4"
+    assert payload["attestation_schema_version"] == "0.6"
+    assert payload["registry_schema_version"] == "0.6"
     assert payload["org_evidence_bundle_schema_version"] == ("shipgate.org_evidence_bundle/v2")
     assert payload["agent_boundary_result_schema_version"] == ("shipgate.agent_boundary_result/v3")
-    assert payload["host_grants_inventory_schema_version"] == "0.9"
-    assert payload["host_grants_baseline_schema_version"] == "0.9"
+    assert payload["host_grants_inventory_schema_version"] == "0.10"
+    assert payload["host_grants_baseline_schema_version"] == "0.10"
     assert payload["host_grants_drift_schema_version"] == "0.9"
     assert payload["trigger_catalog_schema_version"] == "0.4"
     assert payload["gating_signal"] == "release_decision.decision"

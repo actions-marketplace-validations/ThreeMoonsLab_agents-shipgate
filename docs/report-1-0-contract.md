@@ -52,10 +52,18 @@ receipt collected against the frozen schema — see
    consumer gates on, or changing what a value means is a major.
 3. **Every published schema URL keeps its bytes forever.** `docs/report-schema.v<version>.json`
    is immutable once committed; new content goes to a new version. This is
-   enforced by byte hash in `tests/test_effect_coverage.py`
-   (`_PUBLISHED_SCHEMA_SHA256`), because "committed equals generated" — which
-   is all `generate_schemas.py --check` proves — does not prove that a content
-   change moved the version.
+   enforced by byte hash, because "committed equals generated" does not prove
+   that a content change moved the version. Every `docs/*-schema*.json` a
+   release tag carries is pinned in `scripts/published_schema_pins.json`: the
+   set is derived from the tags, not from a hand list, and a published file
+   that is missing, unpinned or changed fails `generate_schemas.py --check` and
+   `tests/test_published_schema_freeze.py`. The generator refuses to rewrite
+   one and names the successor-version route instead (#1044). No schema
+   embeds the running package version any longer, so a release bump leaves
+   them all byte-identical: agent-handoff v9, agent-result v3 and
+   agent-boundary-result v3, which did, keep the `tool.version` default of
+   `1.2.0` that v1.2.0 published (v1.0.0 and v1.1.0 each stamped its own
+   version there).
 4. **A deprecation cycle is counted in shipped releases, never in elapsed
    time on unreleased `main`.** A surface deprecated in `1.n` may be removed no
    earlier than `2.0`, and only if `1.n` was actually published. Time a
@@ -102,7 +110,7 @@ provisional here.
 | `input_set_id` | optional | stable | Verify-native input-set identity, taken at the adapter read boundary. |
 | `engine_requirement_id` | optional | stable | Verify-native engine identity. |
 | `decision_id` | optional | stable | Verify-native decision identity. |
-| `manifest_dir` | optional | stable | Absolute manifest directory; `apply-patches` enforces containment against it. |
+| `manifest_dir` | optional | stable | Absolute manifest directory; `apply-patches` enforces containment against it, and against the directory it runs in, which the report cannot name. |
 | `project` | required | stable | Subject metadata. |
 | `agent` | required | stable | Subject metadata. |
 | `environment` | required | stable | Subject metadata. |
@@ -157,7 +165,7 @@ answer that is not "read six documents".
 
 | Surface | Stability | Note |
 | --- | --- | --- |
-| Exit codes `0` / `2` / `3` / `4` / `6` / `20` | stable | Read `agents-shipgate contract --json` → `exit_code_policy` for the authoritative map. |
+| Exit codes `0` / `2` / `3` / `4` / `5` / `6` / `20` | stable | Read `agents-shipgate contract --json` → `exit_code_policy` for the authoritative map. |
 | `release_decision.decision` as the release gate | stable | The only release gate. Nothing else is. |
 | `shipgate.agent_control/v1`, `agent_boundary_result/v2` | stable | `minimum_control_contract_version` is `21` and unchanged by the freeze. |
 | `contract --json` field set | stable | Additive. |

@@ -1,6 +1,6 @@
 # Evidence-backed `passed` verdict
 
-In the Agents Shipgate runtime since `1.0.0` (report schema v1.0; runtime contract v42 in this tree),
+In the Agents Shipgate runtime since `1.0.0` (report schema v1.0; runtime contract v43 in this tree),
 `release_decision.decision: passed` means the configured root
 agent and its complete reachable tool/handoff graph were statically proven,
 and every reachable capability has complete, conflict-free static identity,
@@ -54,6 +54,22 @@ description, a contradicted MCP annotation — still publishes that observation
 as a finding with `support.policy_eligible: false` beside its gap, and the gap's
 `why` names what was detected; such a finding is never a blocker or a named
 review item.
+
+Lexical heuristics never move the verdict (#1055, Option A). A check whose
+catalog entry is marked `advisory_when_policy_ineligible` publishes an instance
+whose only weakness is lexical evidence (`inferred_keyword` or
+`inferred_regex`) as a visible, non-blocking advisory finding and raises **no**
+evidence gap for it. Three checks are marked today (#1035):
+`SHIP-SCOPE-PROHIBITED-TOOL-PRESENT` (a word match between a tool and a
+prohibited action), and the keyword-driven instances of
+`SHIP-ACTION-EFFECT-ESCALATED` and `SHIP-ACTION-SAFEGUARD-REMOVED`. Review
+surfaces label such an advisory and do not count it towards coverage: its
+`misalignments[]` entry says so and suggests no scenario, `capability_facts[]`
+ignores it, and the packet's evidence matrix lists it as a note. An instance
+that is weak for any other reason, such as a protocol default, still takes the
+gap route above. Keyword evidence elsewhere — risk-hint effect claims above a
+reviewed declaration, and the other keyword checks — still raises its gap
+until the rest of #1055 is implemented.
 
 Catalog membership never implies binding. `tool_catalog[]` contains every
 canonical extracted declaration; `tool_inventory[]`, actions, checks, and

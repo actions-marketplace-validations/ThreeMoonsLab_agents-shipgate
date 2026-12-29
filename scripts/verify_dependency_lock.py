@@ -157,12 +157,20 @@ _PIN = re.compile(
 
 @dataclass(frozen=True)
 class LockTarget:
-    """A committed lock and the declarations it must satisfy."""
+    """A committed lock and the declarations it must satisfy.
+
+    ``constraints`` names locks this one is installed after, in the same
+    environment, or whose tested versions it ships (the Action's runtime). They
+    are passed to the compiler as constraints, so a distribution both pin
+    resolves to that version rather than to whatever the index offers on the
+    day; ``CO_INSTALLED`` then checks that they still agree.
+    """
 
     lock: str
     source: str
     extras: tuple[str, ...] = ()
     purpose: str = ""
+    constraints: tuple[str, ...] = ()
 
 
 # `constraints/release-build.txt` is not a lock but a *source*: one
@@ -191,13 +199,40 @@ LOCK_TARGETS: tuple[LockTarget, ...] = (
         source="constraints/release-publish.in",
         purpose="the publication jobs' toolchain",
     ),
+    LockTarget(
+        lock="constraints/action-runtime.txt",
+        source="pyproject.toml",
+        purpose="the GitHub Action's engine runtime (#1032)",
+        constraints=("constraints/dev.txt",),
+    ),
+    # After the two locks it is installed beside, so a full regeneration
+    # compiles it against their fresh versions.
+    LockTarget(
+        lock="constraints/harness.txt",
+        source="harness/requirements.txt",
+        purpose="the adoption harness, installed beside the development closure",
+        constraints=("constraints/dev.txt", "constraints/build-backend.txt"),
+    ),
 )
 
 # Locks installed into one environment. A shared distribution pinned at two
 # versions means the second `pip install` moves what the first one placed, so
-# the closure that was tested is not the closure that ends up installed.
+# the closure that was tested is not the closure that ends up installed. The
+# first group is what CI installs for tests and builds (the dependency audit's
+# `test-build` subject); the adoption harness installs the last.
 CO_INSTALLED: tuple[tuple[str, ...], ...] = (
     ("constraints/dev.txt", "constraints/build-backend.txt"),
+    # ci.yml's `dependency-floors` job installs both into one tools environment,
+    # and both pin `packaging` since the publication toolchain gained
+    # pypi-attestations (#573).
+    ("constraints/release-publish.txt", "constraints/build-backend.txt"),
+    # The Action's source route installs both into its own environment.
+    ("constraints/action-runtime.txt", "constraints/build-backend.txt"),
+    # Not installed together any more (the Action installs into an environment
+    # of its own), but held to the same versions: the Action must run what the
+    # suite ran.
+    ("constraints/dev.txt", "constraints/action-runtime.txt"),
+    ("constraints/dev.txt", "constraints/build-backend.txt", "constraints/harness.txt"),
 )
 
 # The closure that must satisfy `[build-system]`.
@@ -298,10 +333,10 @@ def parse_lock(lock_path: Path) -> dict[str, list[Pin]]:
     current: Pin | None = None
     in_via = False
     for number, raw in enumerate(lock_path.read_text(encoding="utf-8").splitlines(), start=1):
-        if not raw.strip():
+        body = raw.lstrip()
+        if not body:
             continue
-        if raw[:1].isspace():
-            body = raw.strip()
+        if body != raw and body.startswith(("--hash=", "#")):
             if current is None:
                 continue
             if body.startswith("--hash="):
@@ -316,9 +351,9 @@ def parse_lock(lock_path: Path) -> dict[str, list[Pin]]:
                 elif in_via:
                     current.requesters.append(comment)
             continue
-        if raw.startswith("#"):
+        if body.startswith("#"):
             continue
-        match = _PIN.match(raw)
+        match = _PIN.match(body)
         if not match:
             raise ReleaseError(
                 f"{lock_path}:{number} is neither an exact pin nor a direct URL "

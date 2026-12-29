@@ -9,7 +9,7 @@ the ``agents-shipgate`` package. Stdlib-only, one file.
 Usage::
 
     python3 tools/shipgate-detect.py [--workspace PATH] [--json]
-    curl -sSL https://raw.githubusercontent.com/ThreeMoonsLab/agents-shipgate/main/tools/shipgate-detect.py \\
+    curl -sSL https://raw.githubusercontent.com/ThreeMoonsLab/agents-shipgate/v1.3.0/tools/shipgate-detect.py \\
         | python3 - --workspace . --json
 
 Output mirrors :class:`agents_shipgate.cli.discovery.signals.DetectResult`
@@ -323,8 +323,12 @@ class DiscoveryError(RuntimeError):
 
 
 def _git_env() -> dict[str, str]:
+    # The CLI's agents_shipgate.core.git_env.hardened_git_env(), copied because
+    # this script cannot import the package; tests/test_git_env.py holds the
+    # two equal (#1031).
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env.update({
+        "GIT_ALLOW_PROTOCOL": "",
         "GIT_ATTR_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
         "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_SYSTEM": os.devnull,
         "GIT_NO_LAZY_FETCH": "1", "GIT_NO_REPLACE_OBJECTS": "1",

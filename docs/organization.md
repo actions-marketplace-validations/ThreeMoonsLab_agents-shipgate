@@ -50,7 +50,14 @@ checks:
 
 `org status` reports sourced packs without a `sha256` as
 `policy_pack_unpinned`, and reports changed content as
-`policy_pack_pin_mismatch`. Normal `scan` still fails closed on a pin mismatch.
+`policy_pack_pin_mismatch`. Normal `scan` still fails closed on a pin mismatch,
+for an `optional: true` pack too.
+A declared pack is a release trust root wherever it lives: `verify` reports a
+pull request that edits it with `SHIP-VERIFY-TRUST-ROOT-TOUCHED` (class
+`policy`), so a human reviews the change, including one that also removes the
+declaration. The local loop says the same before the pull request:
+`shipgate check` routes the edit to review, and the Claude Code hook from
+`install-hooks` asks before a coding agent edits the pack (#1128).
 For a read-only policy-pack inventory, run:
 
 ```bash
@@ -120,6 +127,83 @@ the same verify run exits `3` with a `Verification receipt error` line naming
 the receipt; rerun `verify` rather than editing either file. See
 [verification reproducibility](verification-reproducibility.md#time-and-github-actions).
 
+### Who approved the change
+
+`org.actor` is who triggered the run and `human_ack` is what the manifest
+declares; neither is an approval by a second person. GitHub holds that as the
+pull request's reviews. The workflow fetches them and `attest --reviews`
+records them in the attestation's `approval` block (attestation `0.6`):
+
+```yaml
+on:
+  pull_request_review:
+    types: [submitted]
+
+permissions:
+  contents: read
+  pull-requests: read   # the reviews API only
+
+# … after the steps that check out the pull request's head commit
+# (ref: ${{ github.event.pull_request.head.sha }}), install agents-shipgate
+# (a release with --reviews) and verify that commit into
+# agents-shipgate-reports/ (--head ${{ github.event.pull_request.head.sha }}) …
+      - name: Fetch the pull request's reviews
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --paginate --slurp \
+            "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/reviews" \
+            | jq 'add // []' > "$RUNNER_TEMP/reviews.json"
+      - name: Attest with the approval
+        run: |
+          agents-shipgate attest \
+            --from agents-shipgate-reports/verifier.json \
+            --ci-context github-actions \
+            --reviews "$RUNNER_TEMP/reviews.json" \
+            --out agents-shipgate-reports/attestation.json
+```
+
+What the block establishes:
+
+- `status` is `approved` when someone other than the pull request's author
+  approved the attested head commit and no reviewer's latest review requests
+  changes; `approved_stale` when the standing approvals are on an earlier
+  commit; `changes_requested` when any reviewer's latest decisive review
+  requests changes; `not_approved` otherwise; and `not_supplied` on every
+  attestation made without `--reviews`. A reviewer's standing is their latest
+  `APPROVED`, `CHANGES_REQUESTED` or `DISMISSED` review; comments do not
+  change it.
+- An approval by the pull request's author or a bot account never counts. It
+  is listed under `ignored_approvals` with the reason.
+- `source_sha256` hashes the reviews file, and every review in it must name
+  this repository's pull request: a file from another pull request is refused
+  (exit `3`), never partly used.
+- The file must be outside the repository: a path inside the Git work tree
+  around the current directory or `verifier.json`, or inside
+  `GITHUB_WORKSPACE`, is refused (exit `3`), because the change under review
+  could write it. So is a link committed in the repository.
+- `--reviews` needs `--ci-context github-actions` and an event payload with a
+  pull request (`pull_request` or `pull_request_review`): the number, its
+  author and its head commit come from the event.
+- `head_sha` is the commit the verify run evaluated, read from the plan its
+  `verification-receipt.json` binds, and the reviews are evaluated against
+  it. It must be the pull request's head: verify that commit, as above. A
+  run of the default `pull_request` checkout evaluates GitHub's synthetic
+  merge commit instead, and is refused (exit `3`), as are artifacts from
+  another revision, a `--head-sha` naming another commit, a run over
+  uncommitted working-tree changes, and a `verifier.json` with no receipt
+  beside it. An approval of one commit is never recorded against another.
+
+The approval is evidence. It never changes `verdict`, `release_decision`,
+the exit code or the bypass report. `registry ingest` copies it into the row
+(`approval_status`, `approval`), and `registry summary` counts rows by
+`approval_status`. Rows from earlier attestations carry `null` there, and their
+row ids and chain hashes are unchanged. Ingest validates the block as
+`attest` writes it and refuses (exit `3`) one whose `status` its own rows do
+not support. A ledger row whose block does not validate, or whose
+`approval_status` is not the block's `status`, is skipped by every registry
+reader and reported by `registry verify`.
+
 Append attestations to a local JSONL ledger:
 
 ```bash
@@ -134,8 +218,8 @@ agents-shipgate registry summary --registry .agents-shipgate/registry.jsonl --js
 agents-shipgate registry verify --registry .agents-shipgate/registry.jsonl --json
 ```
 
-The bypass report lists rows where `merge_verdict != "mergeable"` and the
-attestation does not carry satisfied human acknowledgement. It exits `0` by
+The bypass report lists attestation rows where `merge_verdict != "mergeable"`
+and the attestation does not carry satisfied human acknowledgement. It exits `0` by
 default so scheduled jobs can archive the report; pass `--fail-on-bypass` when
 CI should exit `20` if `bypass_count > 0`. Both `registry query --json` and
 `registry report --bypass --json` include `skipped_count` and `skipped_rows[]`
@@ -143,6 +227,18 @@ for malformed ledger lines. `registry summary --json` answers fleet-level
 counts by repo/service/tier/verdict plus bypass, trust-root, policy-weakening,
 and human-acknowledgement counts. `registry verify --json` checks row IDs,
 duplicates, malformed rows, and optional per-repo hash-chain links.
+
+The same ledger can hold a second row kind: `registry ingest --observation`
+records one scheduled `audit --host --drift` comparison (and optionally the
+same run's `capability diff`) as a `drift_observation` row, chained with the
+attestation rows of its repository, and `registry report --drift` reads them
+back with the runs that found drift and the gaps between runs. See
+[post-approval monitoring](post-approval-monitoring.md).
+
+For an assessment, `registry report --control-map <map> --since --until
+--out <dir>` arranges one window of the ledger by a framework's evidence
+items, prints every gap, and writes the ledger lines that recompute it. See
+[control evidence](control-evidence.md).
 
 Build one compact artifact for CI upload or future read-only hosted ingestion:
 

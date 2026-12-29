@@ -60,7 +60,7 @@ Shipgate manifest. If unsure, use the machine-readable trigger catalog at
 [`triggers.json`](triggers.json) or run the zero-install detector:
 
 ```bash
-curl -sSL https://raw.githubusercontent.com/ThreeMoonsLab/agents-shipgate/main/tools/shipgate-detect.py \
+curl -sSL https://raw.githubusercontent.com/ThreeMoonsLab/agents-shipgate/v1.3.0/tools/shipgate-detect.py \
   | python3 - --workspace . --json
 ```
 
@@ -113,8 +113,8 @@ Per-agent guides cover [Codex](agents/use-with-codex.md),
 [Claude Code](agents/use-with-claude-code.md), and
 [Cursor](agents/use-with-cursor.md).
 
-The current source tree is `1.2.0` (runtime contract 42, unreleased). The latest
-published release is `v1.2.0` (runtime contract 41), on the advisory channel
+The current source tree is `1.3.0` (runtime contract 43, unreleased). The latest
+published release is `v1.3.0` (runtime contract 42), on the advisory channel
 with no qualification claim. In report v1.0,
 `passed` is an evidence-backed static verdict: the configured root has a
 complete reachable binding graph, every reachable action has complete,

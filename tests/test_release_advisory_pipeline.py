@@ -136,6 +136,7 @@ def test_release_runs_exactly_one_verification_chosen_by_the_declared_channel() 
         "stage",
         "publish",
         "finalize",
+        "provenance",
     ]
     gates = {
         jobs["verify"]["if"]: jobs["verify"]["uses"],
@@ -215,9 +216,9 @@ def test_every_job_after_the_switch_names_each_dependency_success() -> None:
 
     jobs = _release()["jobs"]
 
-    for name in ("stage", "publish", "finalize"):
+    for name in ("stage", "publish", "finalize", "provenance"):
         assert _names_each_dependency_success(jobs[name]), name
-    for name in ("publish", "finalize"):
+    for name in ("publish", "finalize", "provenance"):
         assert "needs.stage.outputs.release_state != 'published'" in jobs[name]["if"], name
 
     # Negative control: the checker notices one dependency going unnamed.
@@ -230,7 +231,7 @@ def test_publication_reads_only_the_selected_candidate() -> None:
     release = _release()
     candidate_outputs = set(release["jobs"]["candidate"]["outputs"])
 
-    for name in ("stage", "publish", "finalize"):
+    for name in ("stage", "publish", "finalize", "provenance"):
         text = yaml.safe_dump(release["jobs"][name])
         referenced = set(re.findall(r"needs\.(\w+)\.", text))
         assert referenced <= {"candidate", "stage", "publish"}, (name, referenced)
@@ -641,7 +642,9 @@ def test_the_declared_channel_is_mandatory_on_the_command_line() -> None:
 
 def test_an_exercised_wheel_is_bound_by_bytes_and_never_called_qualified(tmp_path: Path) -> None:
     built = _wheel(tmp_path / "built" / WHEEL_FILENAME)
-    exercised = _wheel(tmp_path / "exercised" / WHEEL_FILENAME)
+    exercised = tmp_path / "exercised" / WHEEL_FILENAME
+    exercised.parent.mkdir()
+    shutil.copyfile(built, exercised)
 
     record = verify_wheel_provenance(
         built_path=built, qualified_path=exercised, source_commit=SOURCE, subject="exercised"

@@ -113,7 +113,7 @@ other base, the working-tree comparison is the whole answer. Where no base
 can be detected at all — no remote, no `main` or `master` — the run stops and
 names `--base` rather than reporting a pass it did not establish.
 
-Read the single stdout object as `shipgate.agent_boundary_result/v1`. Switch on
+Read the single stdout object as `shipgate.agent_boundary_result/v3`. Switch on
 `control.state`; inspect `input_coverage`, `host_coverage`, `affected_hosts`,
 `policies`, `violations`, and `issues`; then follow `control.next_action`,
 `control.allowed_next_commands`, and `control.human_review`. Treat `decision`
@@ -400,7 +400,7 @@ agents-shipgate self-check --json
 agents-shipgate fixture list --json
 ```
 
-Errors carry a structured `next_action` (single string, back-compat) and `next_actions` (ranked list) when agent mode is active. Agent mode auto-enables inside a known coding-agent harness (Claude Code exports `CLAUDECODE=1`, Cursor `CURSOR_TRACE_ID`); set `AGENTS_SHIPGATE_AGENT_MODE=1` to force it on elsewhere, or `=0` to force it off:
+When agent mode is active, every error exit the CLI handles — exit `2`, `3`, `4` or `5` — adds exactly one JSON line to stderr, carrying the `error` kind, a structured `next_action` (single string, back-compat) and `next_actions` (ranked list). That includes usage errors — an unknown option, or an option value the parser rejects, such as a `diff --base` ref that is not available locally — and the supporting commands (`agent handoff`, `trigger`, `capability`, `baseline`, `org`, `feedback`, `skill`, `fixture`, `install-hooks`, `mcp audit` and the rest). `check`, `scan`, `init`, `doctor`, `detect`, `diff`, `audit --host`, `explain`, `explain-finding` and `apply-patches` name the recovery they know; where a command knows none, the line's one action is `kind: "review"` — read the prose message printed with it, correct the input or option it names, and re-run. Three commands answer on stdout instead. `verify` reports most of its failures in the `verifier.json` it prints and adds no line, so route on that object's `control`; a failure before it can write `verifier.json` — a usage error, a missing workspace, a workspace outside a git checkout, an unwritable `--out` — adds the line as any other command does. `verification reproduce` prints `valid: false` with the mismatch, and `self-check` reports that it is not ready; neither adds a line. Result and policy exits — `0`, `6` and `20` — add no line, because the result carries its own evidence, and neither does an uncaught internal error (a traceback and exit `1`), which is a bug to report. Agents Shipgate 1.3.0 and earlier print prose only on some of these paths; when no JSON line appears, act on the prose message and the exit code, and do not invent a `next_action`. Agent mode auto-enables inside a known coding-agent harness (Claude Code exports `CLAUDECODE=1`, Cursor `CURSOR_TRACE_ID`); set `AGENTS_SHIPGATE_AGENT_MODE=1` to force it on elsewhere, or `=0` to force it off:
 
 ```bash
 $ AGENTS_SHIPGATE_AGENT_MODE=1 agents-shipgate scan -c missing.yaml
@@ -427,7 +427,7 @@ Every `doctor --json` payload carries an `environment` block, and so does every 
 | `source_tree` | The enclosing Agents Shipgate checkout, if any: `root`, `version`, `launcher`, and `contains_import`. |
 | `mismatches[]` | `code`, `severity` (`error` / `warning`), `detail`, and — when one exists — a runnable `command` spelled for this invocation. Empty is the normal state. |
 
-`mismatches[]` codes: `interpreter_unsupported`, `import_outside_source_tree`, `source_tree_version_differs`, `installed_version_differs`, `console_script_interpreter_missing`, `console_script_runs_other_interpreter`. Nothing here executes an interpreter or a console script to find out — a stale wrapper is identified by reading it, because a wrapper that cannot start is exactly the one that cannot report on itself.
+`mismatches[]` codes: `interpreter_unsupported`, `import_outside_source_tree`, `source_tree_version_differs`, `installed_version_differs`, `console_script_interpreter_missing`, `console_script_runs_other_interpreter`, `dependency_below_declared_floor` (a runtime dependency below the floor the running build declares), `dependency_differs_from_lock` (a source checkout's dependency off `constraints/dev.txt`, so CI may not reproduce the result). Nothing here executes an interpreter or a console script to find out — a stale wrapper is identified by reading it, because a wrapper that cannot start is exactly the one that cannot report on itself.
 
 ### One control vocabulary across the commands
 
@@ -535,6 +535,8 @@ When a required `tool_sources[].path` does not resolve under the manifest direct
 
 - **Missing**: file does not exist → `SHIP-DIAG-MISSING-MANIFEST`, rank-1 is `agents-shipgate detect --workspace <dir> --json` (then `init --write`).
 - **Invalid**: file exists but the loader rejected it (invalid YAML, schema validation, unsupported version) → `SHIP-DIAG-INVALID-MANIFEST`, rank-1 is `edit <path>` with the loader error in `why`. Do **not** re-run `init` — it refuses to overwrite an existing file.
+
+A `config_error` whose `details.origin` is `agents_shipgate` is neither: the refusal is Agents Shipgate's own. Its one action is a `review`; do not edit `shipgate.yaml` to clear it. `details.failure` says which: `unsupported_git_tree_entry` (a committed entry at `details.path` that the `verify --head` / `verification prepare --head` snapshot does not support yet) and `uncontained_git_tree_link` (a committed link that snapshot refuses by design because it does not open inside the repository) clear when you run without `--head` from a checkout of that commit; `git_tree_listing_unreadable` (the commit's path listing, which every `verify` reads, exceeds its bound or holds a name that is not UTF-8 or holds a backslash) is reported, not worked around.
 
 ---
 
@@ -778,7 +780,7 @@ fixture is `agents-shipgate fixture run support_refund_agent`.
 
 ### What vocabulary should I use in user-facing copy?
 
-Use the [canonical names](#canonical-names) table above and the website
+Use the [canonical names](#naming-canonical) table above and the website
 glossary: https://threemoonslab.com/glossary/.
 
 ---
@@ -804,13 +806,13 @@ For the short, current statement of "which fields to read", see [`docs/agent-con
 | Report schema (v0.27 frozen reference) | [`docs/report-schema.v0.27.json`](docs/report-schema.v0.27.json) | `0.27` |
 | Report schema (v0.26 frozen reference) | [`docs/report-schema.v0.26.json`](docs/report-schema.v0.26.json) | `0.26` |
 | Report schema (v0.25 frozen reference) | [`docs/report-schema.v0.25.json`](docs/report-schema.v0.25.json) | `0.25` |
-| Verify-run schema | [`docs/verify-run-schema.v3.json`](docs/verify-run-schema.v3.json) | `shipgate.verify_run/v3` |
+| Verify-run schema | [`docs/verify-run-schema.v5.json`](docs/verify-run-schema.v5.json) | `shipgate.verify_run/v5` |
 | Verification plan schema | [`docs/verification-plan-schema.v1.json`](docs/verification-plan-schema.v1.json) | `shipgate.verification_plan/v1` |
 | Verification unit result schema | [`docs/verification-unit-result-schema.v1.json`](docs/verification-unit-result-schema.v1.json) | `shipgate.verification_unit_result/v1` |
 | Verification artifact manifest schema | [`docs/verification-artifact-manifest-schema.v1.json`](docs/verification-artifact-manifest-schema.v1.json) | `shipgate.verification_artifact_manifest/v1` |
 | Verification receipt schema | [`docs/verification-receipt-schema.v1.json`](docs/verification-receipt-schema.v1.json) | `shipgate.verification_receipt/v1` |
-| Agent handoff schema | [`docs/agent-handoff-schema.v5.json`](docs/agent-handoff-schema.v5.json) | `shipgate.agent_handoff/v5` |
-| Agent boundary result schema | [`docs/agent-boundary-result-schema.v1.json`](docs/agent-boundary-result-schema.v1.json) | `shipgate.agent_boundary_result/v1` |
+| Agent handoff schema (v5 frozen reference) | [`docs/agent-handoff-schema.v5.json`](docs/agent-handoff-schema.v5.json) | `shipgate.agent_handoff/v5` |
+| Agent boundary result schema | [`docs/agent-boundary-result-schema.v3.json`](docs/agent-boundary-result-schema.v3.json) | `shipgate.agent_boundary_result/v3` |
 | Codex boundary result schema (deprecated frozen projection) | [`docs/codex-boundary-result-schema.v2.json`](docs/codex-boundary-result-schema.v2.json) | `shipgate.codex_boundary_result/v2` |
 | Report schema (v0.24 frozen reference) | [`docs/report-schema.v0.24.json`](docs/report-schema.v0.24.json) | `0.24` |
 | Report schema (v0.23 frozen reference) | [`docs/report-schema.v0.23.json`](docs/report-schema.v0.23.json) | `0.23` |
@@ -833,15 +835,15 @@ For the short, current statement of "which fields to read", see [`docs/agent-con
 | Report schema (v0.6 frozen reference) | [`docs/report-schema.v0.6.json`](docs/report-schema.v0.6.json) | `0.6` |
 | Packet schema (Release Evidence Packet, latest) | [`docs/packet-schema.v0.18.json`](docs/packet-schema.v0.18.json) | `0.18` |
 | Agent result schema (current) | [`docs/agent-result-schema.v3.json`](docs/agent-result-schema.v3.json) | `agent_result_v3` |
-| Verifier schema (current) | [`docs/verifier-schema.v0.21.json`](docs/verifier-schema.v0.21.json) | `0.21` |
+| Verifier schema (current) | [`docs/verifier-schema.v0.22.json`](docs/verifier-schema.v0.22.json) | `0.22` |
 | Agent handoff schema (current) | [`docs/agent-handoff-schema.v9.json`](docs/agent-handoff-schema.v9.json) | `shipgate.agent_handoff/v9` |
 | Preflight schema (current) | [`docs/preflight-schema.v0.6.json`](docs/preflight-schema.v0.6.json) | `0.6` |
 | Host-grants inventory schema | [`docs/host-grants-inventory-schema.v0.7.json`](docs/host-grants-inventory-schema.v0.7.json) | `0.7` |
 | Host-grants baseline schema | [`docs/host-grants-baseline-schema.v0.7.json`](docs/host-grants-baseline-schema.v0.7.json) | `0.7` |
 | Host-grants drift schema | [`docs/host-grants-drift-schema.v0.7.json`](docs/host-grants-drift-schema.v0.7.json) | `0.7` |
-| Capability standard | [`docs/capability-standard.md`](docs/capability-standard.md) | `0.5` |
-| Capability lock schema | [`docs/capability-lock-schema.v0.8.json`](docs/capability-lock-schema.v0.8.json) | `0.8` |
-| Capability lock diff schema | [`docs/capability-lock-diff-schema.v0.9.json`](docs/capability-lock-diff-schema.v0.9.json) | `0.9` |
+| Capability standard | [`docs/capability-standard.md`](docs/capability-standard.md) | `0.6` |
+| Capability lock schema | [`docs/capability-lock-schema.v0.9.json`](docs/capability-lock-schema.v0.9.json) | `0.9` |
+| Capability lock diff schema | [`docs/capability-lock-diff-schema.v0.10.json`](docs/capability-lock-diff-schema.v0.10.json) | `0.10` |
 | Capability payload schema (frozen) | [`docs/capability-payload-schema.v1.json`](docs/capability-payload-schema.v1.json) | `shipgate.capability_payload/v1` |
 | Capability delta attestation (frozen) | [`docs/capability-delta-attestation-schema.v1.json`](docs/capability-delta-attestation-schema.v1.json) | `shipgate.capability_delta_attestation/v1` |
 | Governance benchmark catalog schema | [`docs/governance-benchmark-catalog-schema.v0.2.json`](docs/governance-benchmark-catalog-schema.v0.2.json) | `0.2` |
@@ -910,11 +912,15 @@ Exit codes (stable):
 
 | Code | Meaning |
 |---|---|
-| `0` | Pass (advisory or strict-no-blockers) |
-| `2` | Manifest config error |
+| `0` | Success; the gate did not fail (with no `fail_on` in effect, advisory mode exits `0` on every decision, `blocked` included) |
+| `2` | Configuration or usage error (manifest missing or invalid, an option or argument rejected) |
 | `3` | Input parse error (file missing, malformed, path traversal blocked, file too large) |
 | `4` | Other Agents Shipgate error |
-| `20` | Strict-mode gate failure |
+| `5` | A requested write was refused and nothing was written (`apply-patches` only) |
+| `6` | Baseline integrity failure: `baseline verify --strict` reported `SHIP-BASELINE-INTEGRITY-MISMATCH` (the baseline is not backed by its audit log); no other command exits `6` |
+| `20` | Gate failure: a blocker or finding matched `fail_on` (either mode), or strict mode saw a `blocked` or `insufficient_evidence` decision, a semantic, binding or policy evidence gap, or a `blocks_release` finding; elsewhere, `skill lint`/`security`/`review` on a `fail_on` match, `fixture verify` or `fixture run` on a fixture that differs from its golden or recorded expectation, `org status` on a governance violation, and an opt-in gate flag such as `audit --host --drift --fail-on-drift` that found a violation |
+
+Any other code is outside the contract. Exit `1` means the run ended on an uncaught internal error (a traceback, which is a bug to report) or was interrupted. The full rule for each code: [STABILITY.md § Exit codes](STABILITY.md#exit-codes).
 
 ---
 

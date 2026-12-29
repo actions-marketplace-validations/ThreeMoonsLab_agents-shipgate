@@ -36,7 +36,7 @@ import ast
 import hashlib
 import stat
 import sys
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -45,6 +45,7 @@ from types import MappingProxyType
 from typing import Any
 
 from agents_shipgate.core.errors import InputParseError
+from agents_shipgate.core.python_source import parse_python
 from agents_shipgate.inputs.common import list_input_directory, load_text_file
 
 #: Stable reason codes. The sentence that goes with each one is
@@ -77,6 +78,21 @@ MAX_PATCH_SCAN_MODULES = 1024
 #: ``*_pb2`` / ``*_pb2_grpc`` from a ``.proto``, setuptools-scm's ``_version``.
 _GENERATED_SUFFIXES = ("_pb2", "_pb2_grpc")
 _GENERATED_NAMES = frozenset({"_version"})
+#: What reading one module adds to an import-search closure, in reading order
+#: (:meth:`ImportResolver._read_import_search_edges`): the module imports
+#: ``sys``/``site``; a caveat (or None) for an import no file provides; a
+#: module file an import runs. Either reading can end in the stop it raised.
+_SEARCH_CARRIER = "carrier"
+_SEARCH_CAVEAT = "caveat"
+_SEARCH_IMPORT = "import"
+_SEARCH_STOP = "stop"
+#: What reading one module for its import-search refusal finds, in reading
+#: order (:meth:`ImportResolver._read_import_search_issue`): a refusal for any
+#: carrier set; a retained namespace, refused when a carrier is or is inside
+#: it; the module files an unread import runs, refused when one is a carrier.
+_ISSUE_FOUND = "found"
+_ISSUE_NAMESPACE = "namespace"
+_ISSUE_CARRIER_PATHS = "carrier_paths"
 
 
 @dataclass(frozen=True)
@@ -221,6 +237,65 @@ class PythonModule:
     attribute_patches: dict[str, int] = field(default_factory=dict)
 
 
+class Rebinding(str):
+    """A reason, as its text, that also says which names it can rebind (#1146 review).
+
+    Code the read does not follow can rebind names in the module ``module``
+    (its ``ref``): every name when ``names`` is None (a wildcard import,
+    reflective namespace access, exec- or setattr-style machinery, a module
+    star-imported there that is not read), else only ``names`` (a named import
+    from a module that is not read). Formatting it into other text keeps the
+    words and drops the structure.
+    """
+
+    module: str
+    names: frozenset[str] | None
+
+    def __new__(cls, text: str, *, module: str, names: Iterable[str] | None = None) -> Rebinding:
+        made = super().__new__(cls, text)
+        made.module = module
+        made.names = None if names is None else frozenset(names)
+        return made
+
+    def __getnewargs_ex__(self) -> tuple[tuple[str], dict[str, Any]]:
+        # ``copy``, ``deepcopy`` and ``pickle`` rebuild it with its structure.
+        return (str(self),), {"module": self.module, "names": self.names}
+
+
+def joined_rebinding(items: tuple[str, ...], module_ref: str) -> str:
+    """The first of ``items``, carrying what every one of them can rebind in ``module_ref``.
+
+    Two unread imports in one module (``from shared_a import config``, then
+    ``from shared_b import *``) both can rebind its names; naming only the
+    first would let the second's reach go unseen (#1146 review).
+    """
+
+    own = [item for item in items if isinstance(item, Rebinding) and item.module == module_ref]
+    if not own:
+        return items[0]
+    names = None if any(item.names is None for item in own) else frozenset().union(*(item.names or () for item in own))
+    return Rebinding(str(items[0]), module=module_ref, names=names)
+
+
+def rebound_names(issue: object, module_ref: str | None, names: Iterable[str]) -> list[str]:
+    """Those of ``names``, bound in the module ``module_ref``, that ``issue`` can rebind (#1146 review)."""
+
+    if not isinstance(issue, Rebinding) or module_ref is None or issue.module != module_ref:
+        return []
+    return [name for name in names if issue.names is None or name in issue.names]
+
+
+def _bound_by(node: ast.Import | ast.ImportFrom) -> frozenset[str] | None:
+    """The names an import statement binds; None for a wildcard, which may bind any."""
+
+    if isinstance(node, ast.ImportFrom) and any(alias.name == "*" for alias in node.names):
+        return None
+    return frozenset(
+        alias.asname or (alias.name if isinstance(node, ast.ImportFrom) else alias.name.split(".", 1)[0])
+        for alias in node.names
+    )
+
+
 @dataclass(frozen=True)
 class Resolution:
     """Where one reference led, and every module it read on the way."""
@@ -240,10 +315,29 @@ class Resolution:
     #: above the read scope, which could reassign it (#879 review). A caller
     #: names the tool and reports it, never as an established binding.
     caveats: tuple[str, ...] = ()
+    #: Those of ``caveats`` that doubt only which file an import search
+    #: reaches (``sys.path``, an unread import-search carrier), not the
+    #: definition the chain read (#1146).
+    search_caveats: tuple[str, ...] = ()
 
     @property
     def resolved(self) -> bool:
         return self.definition is not None
+
+    def __post_init__(self) -> None:
+        # What leaves the resolver is plain text: a reason's structure
+        # (:class:`Rebinding`) is for the constructor check, never for the
+        # evidence a tool or a report carries (#1146 review).
+        object.__setattr__(self, "caveats", tuple(str(item) for item in self.caveats))
+        object.__setattr__(self, "search_caveats", tuple(str(item) for item in self.search_caveats))
+        if self.detail is not None:
+            object.__setattr__(self, "detail", str(self.detail))
+
+    @property
+    def search_only(self) -> bool:
+        """Every caveat is an import-search one (and there is at least one)."""
+
+        return bool(self.caveats) and all(caveat in self.search_caveats for caveat in self.caveats)
 
     def evidence(self) -> dict[str, Any]:
         """JSON-safe record of the chain: every hop and the digest it read."""
@@ -307,6 +401,52 @@ class _ConstructorSyntax:
     references: tuple[ast.Name | ast.Attribute, ...]
 
 
+class _LazyReading:
+    """One module's import-search reading for one read, read only as far as asked.
+
+    Iterating replays the events already read without a lookup, then resumes
+    reading where the last iteration stopped. A caller that stops early (a
+    closure at its module bound, a refusal for one carrier set) has therefore
+    made exactly the lookups it reached, and the next caller reads on from
+    there: every lookup is made once, at the point the uncached reading made
+    it first. A stop ends the reading and is replayed where it was raised.
+    Any other exception is not a result: it marks the record ``broken`` and the
+    module is read afresh. A record being read (``running``) is never re-entered.
+    """
+
+    __slots__ = ("_reading", "broken", "events", "running")
+
+    def __init__(self, reading: Iterator[tuple[Any, ...]]) -> None:
+        self.events: list[tuple[Any, ...]] = []
+        self._reading: Iterator[tuple[Any, ...]] | None = reading
+        self.broken = False
+        self.running = False
+
+    def __iter__(self) -> Iterator[tuple[Any, ...]]:
+        index = 0
+        while True:
+            if index == len(self.events):
+                if self._reading is None:
+                    return
+                self.running = True
+                try:
+                    event = next(self._reading)
+                except StopIteration:
+                    self._reading = None
+                    return
+                except _Stop as stop:
+                    self._reading = None
+                    event = (_SEARCH_STOP, stop)
+                except BaseException:
+                    self._reading, self.broken = None, True
+                    raise
+                finally:
+                    self.running = False
+                self.events.append(event)
+            yield self.events[index]
+            index += 1
+
+
 @dataclass
 class ImportResolver:
     """Resolves references inside one scope root. One instance per read."""
@@ -347,8 +487,15 @@ class ImportResolver:
     _importer_census: Any = None
     #: Import-search results, per this read. The key holds the parsed trees,
     #: which keeps their identity alive; see :meth:`_import_search_limit`.
-    _import_search_limits: dict[tuple[tuple[Path, ast.Module], ...], tuple[str, ...]] = field(default_factory=dict)
+    _import_search_limits: dict[
+        tuple[tuple[Path, ast.Module], ...], tuple[tuple[str, ...], tuple[str, ...]]
+    ] = field(default_factory=dict)
     _import_search_issues: dict[tuple[ast.Module, frozenset[Path]], str | None] = field(default_factory=dict)
+    #: What each module adds to an import-search closure, and what it finds
+    #: for its refusal, read once per read (see :meth:`_import_search_edges`
+    #: and :meth:`_import_search_issue_uncomputed`). The keys hold the trees.
+    _import_search_edge_reads: dict[tuple[Path, ast.Module], _LazyReading] = field(default_factory=dict)
+    _import_search_issue_reads: dict[ast.Module, _LazyReading] = field(default_factory=dict)
     _constructor_scopes: dict[ast.Module, ScopeIndex] = field(default_factory=dict)
     _constructor_syntax_trees: dict[ast.Module, _ConstructorSyntax] = field(default_factory=dict)
 
@@ -405,7 +552,9 @@ class ImportResolver:
         """One bounded startup import graph, separate from patch-target rules.
 
         The carrier set is structural provenance, not a purity/owner verdict.
-        It is local to this invocation and never cached as a positive result.
+        It is local to this invocation and never cached as a positive result;
+        only each module's own edges are read once per read
+        (:meth:`_import_search_edges`).
         """
         from collections import deque
         modules: list[PythonModule] = []
@@ -430,31 +579,17 @@ class ImportResolver:
             path = pending.popleft()
             module = self._patch_scan(path)
             modules.append(module)
-            scopes = self._constructor_scope(module)
-            typing_only = _type_checking_only(module, self, scopes)
-            guarded = _import_guarded(module.tree)
-            for statement in ast.walk(module.tree):
-                if id(statement) in typing_only or not isinstance(statement, ast.Import | ast.ImportFrom):
-                    continue
-                for alias in statement.names:
-                    imported = _absolute_import_reference(alias, statement)
-                    if imported is not None and (imported in {"sys", "site"}
-                            or imported.startswith("site.")
-                            or imported.split('.', 1)[0] == "sys" and imported.split('.', 1)[-1] in {
-                                "path", "meta_path", "path_hooks", "path_importer_cache",
-                                "__dict__", "__class__", "__getattribute__", "__getattr__", "__setattr__",
-                            }):
-                        carriers.add(path)
-                imported_paths, missing = self._imported_paths(module, statement)
-                for stop, spelling, names in missing:
-                    caveat = self._unread_import(module, statement, stop, spelling, names,
-                                                 id(statement) in guarded)
-                    if caveat is not None and caveat not in unread:
-                        unread.append(caveat)
-                for target in imported_paths:
-                    for item in (target, *self._enclosing_packages(target)):
-                        reverse.setdefault(item, set()).add(path)
-                        enqueue(item)
+            for kind, value in self._import_search_edges(path, module):
+                if kind == _SEARCH_CARRIER:
+                    carriers.add(path)
+                elif kind == _SEARCH_CAVEAT:
+                    if value is not None and value not in unread:
+                        unread.append(value)
+                elif kind == _SEARCH_IMPORT:
+                    reverse.setdefault(value, set()).add(path)
+                    enqueue(value)
+                else:
+                    raise value.with_traceback(None)
         propagation = deque(sorted(carriers))
         while propagation:
             target = propagation.popleft()
@@ -463,6 +598,50 @@ class ImportResolver:
                     carriers.add(importer)
                     propagation.append(importer)
         return modules, carriers, tuple(unread)
+
+    def _import_search_edges(self, path: Path, module: PythonModule) -> _LazyReading:
+        """What one module adds to any import-search closure, read once per read.
+
+        Every runner list builds its own closure, and the closures of one read
+        share most of their modules (#1046). What a module adds does not depend
+        on which list asked: whether it imports ``sys``/``site``, the caveat for
+        each import no file in the scope provides, and the module files each
+        import runs. Those come from this reader's own structural lookups and
+        the module's parsed tree, so they are read once per ``(path, tree)``.
+        Only these per-module facts are kept: the closure, its carriers and
+        every verdict are still made per invocation.
+        """
+        key = (path, module.tree)
+        edges = self._import_search_edge_reads.get(key)
+        if edges is None or edges.broken:
+            edges = self._import_search_edge_reads[key] = _LazyReading(self._read_import_search_edges(module))
+        elif edges.running:
+            return _LazyReading(self._read_import_search_edges(module))  # Never re-enter a reading.
+        return edges
+
+    def _read_import_search_edges(self, module: PythonModule) -> Iterator[tuple[str, Any]]:
+        """One module's import-search edges, in the order its statements are read."""
+        typing_only = _type_checking_only(module, self, self._constructor_scope(module))
+        guarded = _import_guarded(module.tree)
+        for statement in ast.walk(module.tree):
+            if id(statement) in typing_only or not isinstance(statement, ast.Import | ast.ImportFrom):
+                continue
+            for alias in statement.names:
+                imported = _absolute_import_reference(alias, statement)
+                if imported is not None and (imported in {"sys", "site"}
+                        or imported.startswith("site.")
+                        or imported.split('.', 1)[0] == "sys" and imported.split('.', 1)[-1] in {
+                            "path", "meta_path", "path_hooks", "path_importer_cache",
+                            "__dict__", "__class__", "__getattribute__", "__getattr__", "__setattr__",
+                        }):
+                    yield _SEARCH_CARRIER, None
+            imported_paths, missing = self._imported_paths(module, statement)
+            for stop, spelling, names in missing:
+                yield _SEARCH_CAVEAT, self._unread_import(module, statement, stop, spelling, names,
+                                                          id(statement) in guarded)
+            for target in imported_paths:
+                for item in (target, *self._enclosing_packages(target)):
+                    yield _SEARCH_IMPORT, item
 
     def _import_search_budget_spent(self) -> bool:
         """Whether any read bound has been reached, so a result may have been cut short."""
@@ -492,6 +671,39 @@ class ImportResolver:
         return issue
 
     def _import_search_issue_uncomputed(self, module: PythonModule, carriers: set[Path]) -> str | None:
+        """One module's refusal for one carrier set, from its reading for this read.
+
+        What the module is read for (:meth:`_read_import_search_issue`) does not
+        depend on the carriers: they enter only at two checks, made here as the
+        reading reaches them. Different runner lists give one module different
+        carrier sets, so the reading is kept per tree (#1046) and read only as
+        far as a carrier set needs it. It is not kept, and every call reads
+        afresh, once any read bound has been reached; and it is dropped when it
+        ends in a bound refusal, so a later call meets that bound again.
+        """
+        spent = self._import_search_budget_spent()
+        kept = None if spent else self._import_search_issue_reads.get(module.tree)
+        if kept is not None and not kept.broken and not kept.running:
+            reading = kept
+        else:
+            reading = _LazyReading(self._read_import_search_issue(module))
+            if not spent and (kept is None or kept.broken):
+                self._import_search_issue_reads[module.tree] = reading
+        for event in reading:
+            kind, value = event[0], event[1]
+            if kind == _SEARCH_STOP:
+                raise value.with_traceback(None)
+            issue = event[2]
+            if (kind == _ISSUE_FOUND
+                    or kind == _ISSUE_NAMESPACE
+                    and (value in carriers or any(path.is_relative_to(value) for path in carriers))
+                    or kind == _ISSUE_CARRIER_PATHS and any(path in carriers for path in value)):
+                if "exceeds" in issue and self._import_search_issue_reads.get(module.tree) is reading:
+                    del self._import_search_issue_reads[module.tree]
+                return issue
+        return None
+
+    def _read_import_search_issue(self, module: PythonModule) -> Iterator[tuple[Any, ...]]:
         """Project actual maximal references without public resolution recursion."""
         from agents_shipgate.inputs.list_expressions import evaluation_site
         scopes = self._constructor_scope(module)
@@ -499,7 +711,8 @@ class ImportResolver:
         effects = _import_search_effects(module.tree, excluded=excluded, scopes=scopes)
         if effects:
             node = next(iter(effects))
-            return f"{module.ref}:{node.lineno} changes or retains {effects[node]}; import search identity is unread"
+            yield _ISSUE_FOUND, None, f"{module.ref}:{node.lineno} changes or retains {effects[node]}; import search identity is unread"
+            return
         projections: dict[ast.AST, str] = {}
         work = 0
         for node in ast.walk(module.tree):
@@ -518,14 +731,16 @@ class ImportResolver:
                 continue
             work += 1
             if work > MAX_STEPS * MAX_STEPS:
-                return f"{module.ref}:{node.lineno} exceeds the import-search reference bound"
+                yield _ISSUE_FOUND, None, f"{module.ref}:{node.lineno} exceeds the import-search reference bound"
+                return
             current, reference = module, node
             followed: set[tuple[ast.Module, ast.AST]] = set()
             outcome: dict[str, Any] = {}
             for _ in range(MAX_STEPS):
                 key = (current.tree, reference)
                 if key in followed:
-                    return f"{module.ref}:{node.lineno} has cyclic import-search carrier evidence"
+                    yield _ISSUE_FOUND, None, f"{module.ref}:{node.lineno} has cyclic import-search carrier evidence"
+                    return
                 followed.add(key)
                 outcome = self._constructor_reference(current, reference, self._constructor_scope(current))
                 value = outcome.get("value")
@@ -533,34 +748,47 @@ class ImportResolver:
                     break
                 owner = outcome.get("module")
                 if not isinstance(owner, PythonModule):
-                    return f"{module.ref}:{node.lineno} has unread import-search alias ownership"
+                    yield _ISSUE_FOUND, None, f"{module.ref}:{node.lineno} has unread import-search alias ownership"
+                    return
                 current, reference = owner, value
             else:
-                return f"{module.ref}:{node.lineno} exceeds the import-search alias bound"
+                yield _ISSUE_FOUND, None, f"{module.ref}:{node.lineno} exceeds the import-search alias bound"
+                return
             handle = outcome.get("import_search_handle")
             if isinstance(handle, str):
                 projections[node] = handle
                 continue
             namespace = outcome.get("retained_namespace")
             if isinstance(namespace, Path) and not isinstance(parent, ast.Expr):
-                if namespace in carriers or any(path.is_relative_to(namespace) for path in carriers):
-                    return f"{module.ref}:{node.lineno} retains an imported sys/site namespace; import search identity is unread"
+                yield (_ISSUE_NAMESPACE, namespace,
+                       f"{module.ref}:{node.lineno} retains an imported sys/site namespace; import search identity is unread")
             if outcome.get("constructor_unread") or not outcome:
                 for candidate in candidates:
                     statement = scopes.statement_of(candidate)
                     if not isinstance(candidate, ast.alias) or not isinstance(statement, ast.Import | ast.ImportFrom):
                         continue
                     paths, _ = self._imported_paths(module, statement)
-                    if any(path in carriers for path in paths):
-                        return f"{module.ref}:{node.lineno} has unread import-search carrier identity"
+                    yield (_ISSUE_CARRIER_PATHS, tuple(paths),
+                           f"{module.ref}:{node.lineno} has unread import-search carrier identity")
         effects = _import_search_effects(module.tree, excluded=excluded, projections=projections, scopes=scopes)
         if effects:
             node = next(iter(effects))
-            return f"{module.ref}:{node.lineno} changes or retains {effects[node]}; import search identity is unread"
-        return None
+            yield _ISSUE_FOUND, None, f"{module.ref}:{node.lineno} changes or retains {effects[node]}; import search identity is unread"
 
     def _import_search_limit(self, paths: list[Path]) -> tuple[str, ...]:
+        """The import-search caveats for one runner list, every kind together."""
+
+        unread, issues = self._import_search_parts(paths)
+        return (*unread, *issues)
+
+    def _import_search_parts(self, paths: list[Path]) -> tuple[tuple[str, ...], tuple[str, ...]]:
         """The import-search caveats for one runner list, computed once per read.
+
+        Two kinds (#1146): imports the search reaches that are not read and
+        could reassign a name (a doubt about the definition read), and what
+        :meth:`_import_search_issue` reports about the search itself
+        (``sys``/``site`` path changes, an unread carrier, a retained
+        namespace, a bound reached).
 
         Keyed by each runner's path and parsed tree. A read that has reached
         a bound is never stored (see :meth:`_import_search_issue`), and a
@@ -573,11 +801,12 @@ class ImportResolver:
         if key is not None and key in self._import_search_limits:
             return self._import_search_limits[key]
         modules, carriers, unread = self._import_search_context(paths)
-        result = unread
+        issues: tuple[str, ...] = ()
         for module in modules:
             if (issue := self._import_search_issue(module, carriers)) is not None:
-                result = (*unread, issue)
+                issues = (issue,)
                 break
+        result = (unread, issues)
         if key is not None and not self._import_search_budget_spent():
             self._import_search_limits[key] = result
         return result
@@ -725,12 +954,12 @@ class ImportResolver:
         self._parsed += 1
         try:
             text = load_text_file(path)
-            tree = ast.parse(text, filename=str(path))
+            tree = parse_python(text, filename=str(path))
         except (InputParseError, SyntaxError, ValueError, RecursionError):
             stop = _Stop(UNREADABLE_MODULE, f"{ref} could not be read or parsed")
             self._modules[path] = stop
             raise stop from None
-        module = _module(path, ref, tree, text)
+        module = _module(path, ref, tree, text, parsed=True)
         self._modules[path] = module
         return module
 
@@ -764,12 +993,15 @@ class ImportResolver:
             outcome = self._through_import(
                 module, statement, alias, parts, steps, set()
             )
-            caveats = self._no_import_patch(outcome, steps)
+            caveats, search_caveats = self._import_caveats(outcome, steps)
         except _Stop as stop:
             return Resolution(
                 reference=reference, reason=stop.reason, detail=stop.detail, steps=tuple(steps)
             )
-        return Resolution(reference=reference, steps=tuple(steps), caveats=caveats, **outcome)
+        return Resolution(
+            reference=reference, steps=tuple(steps), caveats=caveats,
+            search_caveats=search_caveats, **outcome,
+        )
 
     def _no_attribute_patch(self, module: PythonModule, parts: list[str]) -> None:
         """Stop when this module rebinds an imported attribute on the path.
@@ -931,7 +1163,18 @@ class ImportResolver:
         self, outcome: dict[str, Any], steps: list[dict[str, Any]],
         *, external_symbol: str | None = None,
     ) -> tuple[str, ...]:
+        """The caveats of :meth:`_import_caveats`, every kind together."""
+
+        return self._import_caveats(outcome, steps, external_symbol=external_symbol)[0]
+
+    def _import_caveats(
+        self, outcome: dict[str, Any], steps: list[dict[str, Any]],
+        *, external_symbol: str | None = None,
+    ) -> tuple[tuple[str, ...], tuple[str, ...]]:
         """Stop when code that runs before the name is used may rebind it.
+
+        Returns every caveat, and those of them that doubt only which file an
+        import search reaches (#1146).
 
         Every module the chain reads, every package enclosing one of them, and
         every module those import runs before the agent receives the name:
@@ -956,7 +1199,7 @@ class ImportResolver:
 
         defining = outcome.get("module")
         if not isinstance(defining, PythonModule) or not steps:
-            return ()
+            return (), ()
         names = sorted({step["name"] for step in steps if isinstance(step.get("name"), str)})
         runners: list[Path] = []
         for path in [*(self.scope_root / step["path"] for step in steps), defining.path]:
@@ -1113,13 +1356,25 @@ class ImportResolver:
             issue = self._above_constructor_use(context, external_symbol, retaining)
             if issue is not None:
                 raise _Stop(REBOUND_NAME, issue)
-        search_limits = self._import_search_limit(runners)
-        if external_symbol is not None and search_limits:
-            raise _Stop(REBOUND_NAME, search_limits[0])
-        caveats.extend(item for item in search_limits if item not in caveats)
+        search_unread, search_issues = self._import_search_parts(runners)
+        search_limits = (*search_unread, *search_issues)
         if external_symbol is not None:
             self._constructor_runners = tuple(runners)
             self._annotation_readers.clear()
+            if search_limits:
+                issue = joined_rebinding(search_limits, defining.ref)
+                if not isinstance(issue, Rebinding) or issue.names is not None:
+                    # A narrow import-search issue does not cover independent
+                    # machinery that can rebind names in the agent module.
+                    own_issue = _external_constructor_use(
+                        self, self._patch_scan(defining.path), external_symbol, retaining,
+                    )
+                    if isinstance(own_issue, Rebinding):
+                        issue = joined_rebinding(
+                            (f"{issue}; {own_issue}", issue, own_issue), defining.ref,
+                        )
+                raise _Stop(REBOUND_NAME, issue)
+        caveats.extend(item for item in search_limits if item not in caveats)
         for runner in runners:
             scan = self._patched_names(runner)
             if external_symbol is not None:
@@ -1163,7 +1418,9 @@ class ImportResolver:
                         f"which {self.ref(runner)} runs before the name is used",
                     )
             caveats.extend(item for item in scan.unread if item not in caveats)
-        return tuple(caveats)
+        # Only what the search itself reports; an unread import it reaches
+        # could reassign the name, a doubt about the definition (#1146).
+        return tuple(caveats), tuple(item for item in dict.fromkeys(search_issues) if item not in search_unread)
 
     def _above_constructor_context(
         self, above: _AboveScope,
@@ -1367,16 +1624,20 @@ class ImportResolver:
         if stop.reason == OUTSIDE_SCOPE:
             # Application code above the scope runs here, unread: the binding
             # is named, never established (#879 review).
-            return (
+            return Rebinding(
                 f"{where} imports {spelling!r} from above the read scope, which is not "
-                "read and could reassign it"
+                "read and could reassign it",
+                module=runner.ref,
+                names=_bound_by(node),
             )
         if stop.reason != MODULE_NOT_FOUND:
             raise stop
         if not relative and self._repository_provides(spelling.split("."), names):
-            return (
+            return Rebinding(
                 f"{where} imports {spelling!r}, which the repository holds outside the "
-                "read scope, which is not read and could reassign it"
+                "read scope, which is not read and could reassign it",
+                module=runner.ref,
+                names=_bound_by(node),
             )
         if guarded or not relative:
             # An optional import may be absent; an absolute import no file in
@@ -1387,9 +1648,11 @@ class ImportResolver:
         if last.endswith(_GENERATED_SUFFIXES) or last in _GENERATED_NAMES:
             # Generated at build time; it defines data.
             return None
-        return (
+        return Rebinding(
             f"{where} imports {spelling!r}, which no file in the read scope provides and "
-            "which could reassign it"
+            "which could reassign it",
+            module=runner.ref,
+            names=_bound_by(node),
         )
 
     def repository_holds(self, dotted: str, names: list[str]) -> bool:
@@ -1566,7 +1829,7 @@ class ImportResolver:
             search_limits = type_reader._import_search_limit(
                 [type_reader.scope_root / ref for ref in found.modules]
             )
-            found.unread.extend(item for item in search_limits if item not in found.unread)
+            found.unread.extend(str(item) for item in search_limits if item not in found.unread)
         return found
 
     def _other_module(
@@ -1648,12 +1911,12 @@ class ImportResolver:
             text = self._layout.read(path)
             if text is not None:
                 try:
-                    tree = ast.parse(text, filename=path)
+                    tree = parse_python(text, filename=path)
                 except (SyntaxError, ValueError, RecursionError):
                     tree = None
                 if tree is not None:
                     # Named by its repository path: it lies outside the scope.
-                    module = _module(Path(path), path, tree, text)
+                    module = _module(Path(path), path, tree, text, parsed=True)
         self._layout_modules[path] = module
         return module
 
@@ -1819,12 +2082,12 @@ class ImportResolver:
         ref = self.ref(path)
         try:
             text = load_text_file(path)
-            tree = ast.parse(text, filename=str(path))
+            tree = parse_python(text, filename=str(path))
         except (InputParseError, SyntaxError, ValueError, RecursionError):
             stop = _Stop(UNREADABLE_MODULE, f"{ref} could not be read or parsed")
             self._scanned[path] = stop
             raise stop from None
-        module = _module(path, ref, tree, text)
+        module = _module(path, ref, tree, text, parsed=True)
         self._scanned[path] = module
         return module
 
@@ -1836,7 +2099,7 @@ class ImportResolver:
         try:
             self._no_attribute_patch(module, parts)
             outcome = self._in_module(module, parts, steps, set())
-            caveats = self._no_import_patch(outcome, steps)
+            caveats, search_caveats = self._import_caveats(outcome, steps)
         except _Stop as stop:
             return Resolution(
                 reference=reference,
@@ -1844,7 +2107,10 @@ class ImportResolver:
                 detail=stop.detail,
                 steps=tuple(steps),
             )
-        return Resolution(reference=reference, steps=tuple(steps), caveats=caveats, **outcome)
+        return Resolution(
+            reference=reference, steps=tuple(steps), caveats=caveats,
+            search_caveats=search_caveats, **outcome,
+        )
 
     def _in_module(
         self,
@@ -2371,7 +2637,8 @@ class _RepositoryConstructorResolver(ImportResolver):
         if original is None:
             reason = RESOLUTION_LIMIT if self._source._layout_budget_spent(self.ref(path)) else UNREADABLE_MODULE
             raise _Stop(reason, f"{self.ref(path)} could not be read for above-scope constructor ownership")
-        module = _module(path, original.ref, original.tree, original.text)
+        # ``_layout_module`` parsed this tree from this text.
+        module = _module(path, original.ref, original.tree, original.text, parsed=True)
         self._modules[path] = module
         self._constructor_structure_originals[path] = (module, original, original.tree)
         return module
@@ -2607,6 +2874,12 @@ def reflective_access(tree: ast.Module, *, excluded: frozenset[int] = frozenset(
     use of ``TOOLS`` shows (#879 review).
     """
 
+    return next(reflective_sites(tree, excluded=excluded), None)
+
+
+def reflective_sites(tree: ast.Module, *, excluded: frozenset[int] = frozenset()) -> Iterator[ast.AST]:
+    """Every node :func:`reflective_access` looks for, in its order (#1146 follow-up)."""
+
     sys_names = {"sys"}
     modules_names: set[str] = set()
     for node in ast.walk(tree):
@@ -2629,7 +2902,7 @@ def reflective_access(tree: ast.Module, *, excluded: frozenset[int] = frozenset(
                 and node.func.id in {"globals", "vars", "locals"}
                 and not node.args
             ):
-                return node
+                yield node
             if (
                 reference_spelling(node.func)
                 in {"importlib.import_module", "import_module", "__import__"}
@@ -2637,17 +2910,16 @@ def reflective_access(tree: ast.Module, *, excluded: frozenset[int] = frozenset(
                 and isinstance(node.args[0], ast.Name)
                 and node.args[0].id == "__name__"
             ):
-                return node
+                yield node
         elif (
             isinstance(node, ast.Attribute)
             and node.attr == "modules"
             and isinstance(node.value, ast.Name)
             and node.value.id in sys_names
         ):
-            return node
+            yield node
         elif isinstance(node, ast.Name) and node.id in modules_names:
-            return node
-    return None
+            yield node
 
 
 def reference_spelling(node: ast.AST) -> str | None:
@@ -2961,18 +3233,40 @@ def _line(node: ast.AST) -> int:
     return int(getattr(node, "lineno", 0) or 0)
 
 
-def _module(path: Path, ref: str, tree: ast.Module, text: str) -> PythonModule:
+#: ``_attribute_patches`` of a module parsed from exactly this source text, by
+#: the text's SHA-256 (#1046). It is syntax alone, and ``ast.parse`` makes the
+#: same tree from the same text, so the readers of one run (one per source,
+#: side and reach check, each parsing the modules it reads) compute it once
+#: per file version rather than once per reader. Each module gets its own copy.
+_SOURCE_PATCHES: dict[str, dict[str, int]] = {}
+#: Entries kept before the memo starts over: a cache, never evidence.
+_SOURCE_PATCHES_LIMIT = 8192
+
+
+def _module(path: Path, ref: str, tree: ast.Module, text: str, *, parsed: bool = False) -> PythonModule:
+    """``parsed``: the caller made ``tree`` as ``parse_python(text)``, so the
+    syntax-only patch map may come from :data:`_SOURCE_PATCHES`."""
     bindings, star_import = _module_bindings(tree)
+    sha256 = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    patches = _SOURCE_PATCHES.get(sha256) if parsed else None
+    if patches is None:
+        patches = _attribute_patches(tree)
+        if parsed:
+            if len(_SOURCE_PATCHES) >= _SOURCE_PATCHES_LIMIT:
+                _SOURCE_PATCHES.clear()
+            _SOURCE_PATCHES[sha256] = dict(patches)
+    else:
+        patches = dict(patches)
     return PythonModule(
         path=path,
         ref=ref,
         tree=tree,
         text=text,
-        sha256=hashlib.sha256(text.encode("utf-8")).hexdigest(),
+        sha256=sha256,
         package=path.name == "__init__.py",
         bindings=bindings,
         star_import=star_import,
-        attribute_patches=_attribute_patches(tree),
+        attribute_patches=patches,
     )
 
 
@@ -3775,12 +4069,58 @@ def _external_constructor_use(
                        for key, item in zip(value.keys, value.values, strict=True))
         return False
 
+    def unshadowed_builtin(
+        home: PythonModule, home_scopes: ScopeIndex, value: ast.expr, names: frozenset[str]
+    ) -> bool:
+        return (
+            isinstance(value, ast.Name)
+            and value.id in names
+            and not home.star_import
+            and not home_scopes.enclosing_bindings(evaluation_site(home_scopes, value), value.id)
+            and not home.bindings.get(value.id)
+        )
+
+    exception_bases = frozenset({
+        "BaseException", "Exception", "IndexError", "KeyError", "LookupError",
+        "OSError", "RuntimeError", "TypeError", "ValueError",
+    })
+    generator_consumers = frozenset({"all", "any", "sum"})
+
+    def immediate_use(node: ast.Lambda | ast.GeneratorExp) -> bool:
+        parent = scopes.parents.get(node)
+        if not allow_owner_routes or not isinstance(parent, ast.Call):
+            return False
+        if isinstance(node, ast.Lambda):
+            args = node.args.posonlyargs + node.args.args
+            return (
+                parent.func is node
+                and len(parent.args) == len(args)
+                and all(isinstance(value, ast.Constant) for value in parent.args)
+                and not parent.keywords
+                and not node.args.defaults
+                and not node.args.kwonlyargs
+                and (
+                    isinstance(node.body, ast.Constant)
+                    or isinstance(node.body, ast.Name) and node.body.id in {arg.arg for arg in args}
+                )
+            )
+        return (
+            len(parent.args) == 1
+            and parent.args[0] is node
+            and not parent.keywords
+            and all(not generator.is_async for generator in node.generators)
+            and unshadowed_builtin(module, scopes, parent.func, generator_consumers)
+        )
+
     def plain_class(home: PythonModule, home_scopes: ScopeIndex, node: ast.ClassDef, *, methods: bool) -> bool:
         """A class whose creation runs no hook and whose body is inert data."""
         plain_bases = all(
-            isinstance(base, ast.Name) and base.id == "object"
-            and not home_scopes.enclosing_bindings(evaluation_site(home_scopes, base), "object")
-            and not home.bindings.get("object")
+            (
+                isinstance(base, ast.Name) and base.id == "object"
+                and not home_scopes.enclosing_bindings(evaluation_site(home_scopes, base), "object")
+                and not home.bindings.get("object")
+            )
+            or (allow_owner_routes and unshadowed_builtin(home, home_scopes, base, exception_bases))
             for base in node.bases
         )
         plain_body = all(
@@ -3811,7 +4151,8 @@ def _external_constructor_use(
         if module.path in retaining and isinstance(node, ast.ClassDef):
             # Class decorators, metaclasses and base-class hooks receive the
             # newly created class, including methods carrying this namespace.
-            # Only the inert builtin object base is established by this entry.
+            # Builtin object and the listed builtin exception bases have
+            # inert class creation for the restricted class body above.
             if not plain_class(module, scopes, node, methods=True):
                 return f"an unread class construction hook receives the constructor namespace in {module.ref}:{node.lineno}"
         if module.path in retaining and isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
@@ -3828,7 +4169,10 @@ def _external_constructor_use(
                     for keyword in decorator.keywords
                 )):
                     return f"the tool decorator's executable or unpacked configuration is unread in {module.ref}:{node.lineno}"
-        if module.path in retaining and isinstance(node, ast.Lambda | ast.GeneratorExp):
+        if (
+            module.path in retaining and isinstance(node, ast.Lambda | ast.GeneratorExp)
+            and not immediate_use(node)
+        ):
             return f"an anonymous callable or generator retains the constructor namespace in {module.ref}:{node.lineno}"
         if (isinstance(node, ast.Name | ast.Attribute) and isinstance(node.ctx, ast.Load)
                 and (node.id if isinstance(node, ast.Name) else node.attr) in machinery):
@@ -3879,7 +4223,10 @@ def _external_constructor_use(
                         continue  # Only this actual saved initializer's independent completed same-slot proof.
                 except CallLimit as exc:
                     return f"the source-module setter is unread in {module.ref}:{node.lineno}: {exc}"
-            return f"constructor identity is unread through executable or reflective machinery in {module.ref}:{node.lineno}"
+            return Rebinding(
+                f"constructor identity is unread through executable or reflective machinery in {module.ref}:{node.lineno}",
+                module=module.ref,
+            )
         if isinstance(node, ast.Import | ast.ImportFrom):
             if _unused_reflection_import(resolver, module, node):
                 continue
@@ -3907,13 +4254,23 @@ def _external_constructor_use(
                             continue  # Only this actual Import's completed unread-field data receipt.
                     except CallLimit as exc:
                         return f"the source dictionary primitive import is unread in {module.ref}:{node.lineno}: {exc}"
-                return f"constructor identity is unread through builtin or dynamic import machinery in {module.ref}:{node.lineno}"
+                return Rebinding(
+                    f"constructor identity is unread through builtin or dynamic import machinery in {module.ref}:{node.lineno}",
+                    module=module.ref,
+                )
             if isinstance(node, ast.ImportFrom) and any(alias.name in machinery for alias in node.names):
-                return f"constructor identity is unread through imported reflection machinery in {module.ref}:{node.lineno}"
+                return Rebinding(
+                    f"constructor identity is unread through imported reflection machinery in {module.ref}:{node.lineno}",
+                    module=module.ref,
+                )
     if reflective_access(module.tree, excluded=frozenset(typing_only)) is not None:
-        return f"constructor identity is unread through reflective namespace access in {module.ref}"
+        return Rebinding(
+            f"constructor identity is unread through reflective namespace access in {module.ref}", module=module.ref
+        )
     if module.star_import and module.path in retaining:
-        return f"a wildcard import may retain or replace the framework constructor in {module.ref}"
+        return Rebinding(
+            f"a wildcard import may retain or replace the framework constructor in {module.ref}", module=module.ref
+        )
     classes = _external_constructor_paths(family) | _external_wrapper_paths(family)
     protected = classes | decorators | _external_constructor_dependency_paths(family)
 
@@ -5401,4 +5758,5 @@ __all__ = [
     "local_binding_detail",
     "reference_spelling",
     "reflective_access",
+    "reflective_sites",
 ]

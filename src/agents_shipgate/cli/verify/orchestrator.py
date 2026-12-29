@@ -24,7 +24,11 @@ from agents_shipgate.checks.verify import PROTECTED_FILE_EDITS
 from agents_shipgate.checks.verify_policy import touched_policy_surfaces
 from agents_shipgate.ci.exit_policy import effective_fail_on
 from agents_shipgate.ci.release_decision import SUGGESTED_DECLARATIONS_FILENAME
-from agents_shipgate.cli._artifact_lifecycle import clear_verifier_route_artifacts
+from agents_shipgate.cli._artifact_lifecycle import (
+    SCAN_REPORT_ARTIFACT_NAMES,
+    ArtifactLifecycleError,
+    clear_verifier_route_artifacts,
+)
 from agents_shipgate.cli._helpers import _apply_strict_plugins
 from agents_shipgate.cli.current_workspace import (
     DEFAULT_REPORTS_DIR,
@@ -45,7 +49,9 @@ from agents_shipgate.cli.discovery.scope import (
 from agents_shipgate.cli.discovery.signals import weak_marker_evidence_dirs
 from agents_shipgate.cli.scan.human_order import override_human_manifest_committed
 from agents_shipgate.cli.scan.orchestrator import run_scan
+from agents_shipgate.cli.scan.path_helpers import _resolve_audit_log_path
 from agents_shipgate.config.loader import load_manifest_text
+from agents_shipgate.core.agent_boundary import is_unread_changed_input_gap
 from agents_shipgate.core.agent_control import derive_agent_control
 from agents_shipgate.core.agent_handoff import build_agent_handoff
 from agents_shipgate.core.authorization_execution import (
@@ -65,6 +71,11 @@ from agents_shipgate.core.capability_lock import (
     render_capability_lock_diff_json,
     render_capability_lock_json,
 )
+from agents_shipgate.core.contained_write import (
+    UnsafeOutputPathError,
+    refuse_links_inside,
+    remove_contained,
+)
 from agents_shipgate.core.current_control import (
     VERIFIER_ROUTE_CONTROL_ARTIFACT_KEYS,
     begin_current_control,
@@ -73,7 +84,13 @@ from agents_shipgate.core.current_control import (
     publish_current_control,
     workspace_identity_from_plan,
 )
-from agents_shipgate.core.errors import AgentsShipgateError, ConfigError, InputParseError
+from agents_shipgate.core.errors import (
+    AgentsShipgateError,
+    ConfigError,
+    InputParseError,
+    format_error_message,
+    format_exception_text,
+)
 from agents_shipgate.core.evaluation_clock import use_evaluation_date
 from agents_shipgate.core.findings.constants import SEVERITY_ORDER
 from agents_shipgate.core.human_authorization import (
@@ -88,6 +105,8 @@ from agents_shipgate.core.manifest_provenance import (
     provisional_manifest_note,
 )
 from agents_shipgate.core.operation_attribution import ReconstructedOperationBase
+from agents_shipgate.core.paths import display_path as _display_path
+from agents_shipgate.core.privacy import truncate_redacted
 from agents_shipgate.core.static_inputs import (
     StaticInputSnapshot,
     activate_static_input_snapshot,
@@ -104,6 +123,7 @@ from agents_shipgate.core.trust_roots import (
     conditional_instruction_edits,
     inspect_lexical_path_identity,
     is_configured_manifest,
+    manifest_policy_pack_paths,
     read_identity_bound_bytes,
     read_identity_bound_text,
 )
@@ -147,6 +167,10 @@ from agents_shipgate.schemas.capability_attestation import (
     CapabilityDeltaVerificationRef,
     render_attestation_json,
 )
+from agents_shipgate.schemas.capability_attestation_v2 import (
+    CAPABILITY_DELTA_ATTESTATION_V2_ARTIFACT_KEY,
+    CAPABILITY_DELTA_ATTESTATION_V2_FILENAME,
+)
 from agents_shipgate.schemas.capability_payload import CapabilityAnalysisCoverage
 from agents_shipgate.schemas.current_control import (
     CurrentControlOperation,
@@ -157,6 +181,7 @@ from agents_shipgate.schemas.declaration_continuation import (
     DeclarationContinuationV1,
 )
 from agents_shipgate.schemas.exclusions import SurfaceExclusion
+from agents_shipgate.schemas.host_comparison import HostComparison
 from agents_shipgate.schemas.human_authorization import (
     AuthorizationEvaluationV1,
     HumanAuthorizationV1,
@@ -164,7 +189,7 @@ from agents_shipgate.schemas.human_authorization import (
     build_human_authorization_request,
 )
 from agents_shipgate.schemas.human_review_request import HUMAN_REVIEW_REQUEST_FILENAME
-from agents_shipgate.schemas.manifest import CiConfig
+from agents_shipgate.schemas.manifest import AgentsShipgateManifest, CiConfig
 from agents_shipgate.schemas.report import (
     ReadinessReport,
     ReleaseDecision,
@@ -178,6 +203,7 @@ from agents_shipgate.schemas.verification_identity import (
     content_id,
 )
 from agents_shipgate.schemas.verifier import (
+    UNAVAILABLE_BASE_STATUSES,
     MergeVerdict,
     VerifierArtifact,
     VerifierBaseStatus,
@@ -220,7 +246,6 @@ from .git import (
     commit_date,
     commit_sha,
     detect_default_base,
-    detect_default_base_with_notes,
     ensure_git_workspace,
     git_path,
     merge_base_sha,
@@ -285,19 +310,34 @@ MAX_WORKTREE_CHANGED_FILE_BYTES = 64 * 1024 * 1024
 #: Base states in which a comparison was asked for and could not be produced.
 #: Deliberately excludes ``missing_manifest`` (first adoption: the base was
 #: read and has no gate) and the two states that never asked at all.
-_BASE_COMPARISON_FAILURES = frozenset({"ref_missing", "archive_failed", "scan_failed"})
+_BASE_COMPARISON_FAILURES = UNAVAILABLE_BASE_STATUSES | {"scan_failed"}
 
 
-def _base_unresolved_route() -> tuple[VerifierDiffStatus, str, CodingAgentFetchBaseAction]:
+@dataclasses.dataclass(frozen=True)
+class _BaseUnresolvedStop:
+    """What the no-base stop publishes, built once by :func:`_base_unresolved_route`."""
+
+    base_status: VerifierBaseStatus
+    diff_status: VerifierDiffStatus
+    headline: str
+    action: CodingAgentFetchBaseAction
+
+
+def _base_unresolved_route() -> _BaseUnresolvedStop:
     """The stop for a base that was asked for and does not exist (#1023).
 
     Without ``--base`` and without ``--no-base``, a run whose detection found
     nothing used to read no committed change, publish that empty change set as
     ``complete`` and grant merge: a pull request deleting the Shipgate workflow
     on a ``develop`` repository was ``mergeable``. It is refused instead, with
-    the two flags that resolve it. The published vocabulary already has the
-    state (``ref_missing``, ``refs_missing``); ``base_unresolved`` names which
-    one this is, as other diff headlines name their reason.
+    the two flags that resolve it.
+
+    Since verifier 0.22 the stop is typed: ``base_status: base_unresolved``
+    tells it apart from a named ref (a ``--base``, or the head) that is not
+    available, which stays ``ref_missing`` (#1071). The diff input is still
+    ``refs_missing``, and ``detail`` keeps beginning with the
+    ``base_unresolved`` token for one cycle, for consumers written against
+    0.21; nothing in this engine reads that token.
     """
 
     headline = (
@@ -330,7 +370,30 @@ def _base_unresolved_route() -> tuple[VerifierDiffStatus, str, CodingAgentFetchB
         ),
         why=headline,
     )
-    return status, headline, action
+    return _BaseUnresolvedStop(
+        base_status="base_unresolved",
+        diff_status=status,
+        headline=headline,
+        action=action,
+    )
+
+
+def _unavailable_base_action(
+    base_status: str, base_ref: str | None
+) -> CodingAgentFetchBaseAction:
+    """The ``fetch_base`` action for a base asked for and not available.
+
+    The typed no-base stop names its own repair, a base or an explicit opt-out,
+    read from ``base_status`` alone and never from ``detail`` (#1071).
+    """
+
+    if base_status == "base_unresolved":
+        return _base_unresolved_route().action
+    return CodingAgentFetchBaseAction(
+        kind="fetch_base",
+        expects=base_ref or "the requested base and head refs",
+        why="Make the requested diff refs available locally, then rerun verify.",
+    )
 
 
 @dataclasses.dataclass(frozen=True)
@@ -504,6 +567,7 @@ def run_verify(
     authorization: Path | None = None,
     openshell_proof_config: Path | None = None,
     openshell_proof_required: bool = False,
+    progress: Callable[[str], None] | None = None,
 ) -> tuple[VerifierArtifact, ReadinessReport | None, int]:
     if openshell_proof_config is not None:
         from agents_shipgate.core.openshell_native import external_path
@@ -525,6 +589,7 @@ def run_verify(
             evaluated_ref=head,
         )
     )
+    archived_manifest_missing = archive_head and config_blob_at_head is False
     out_dir = _resolve_out_dir(
         git_root=git_root, requested_workspace=workspace.resolve(), out=out
     )
@@ -563,12 +628,6 @@ def run_verify(
     # editing it is touching a trust root (#1024). One outside the repository
     # is the operator's own and is read where it is.
     diff_from_relative = _repository_relative_input(git_root, static_diff_from_path)
-    configured_input_roots = _configured_input_trust_roots(
-        git_root,
-        policy_packs=policy_pack_paths or [],
-        baseline=baseline_path,
-        diff_from=static_diff_from_path,
-    )
     _reject_output_input_overlap(
         git_root=git_root,
         out_dir=out_dir,
@@ -620,6 +679,8 @@ def run_verify(
         repository=_safe_repository_identity(git_root),
     )
     clear_verifier_route_artifacts(out_dir)
+    if not config_path.is_file():
+        _remove_scan_artifacts(out_dir, strict=True)
     verifier_path = out_dir / "verifier.json"
     verify_run_path = out_dir / "verify-run.json"
     pr_comment_path = out_dir / "pr-comment.md"
@@ -659,6 +720,9 @@ def run_verify(
     ) -> tuple[VerifierArtifact, None, int]:
         """Publish a run that stopped before any scan, on its one route (#1023)."""
 
+        unscanned_manifest_provenance = (
+            "absent" if archived_manifest_missing else configured_manifest_provenance
+        )
         verifier = _build_verifier(
             git_root=git_root,
             config_path=config_path,
@@ -669,7 +733,7 @@ def run_verify(
             trigger=evaluate(
                 paths=[],
                 diff_text="",
-                manifest_present=config_path.is_file(),
+                manifest_present=config_path.is_file() and not archived_manifest_missing,
                 user_requested=True,
                 input_status=INPUT_UNAVAILABLE,
             ),
@@ -682,7 +746,7 @@ def run_verify(
             head_status="failed",
             head_exit_code=2,
             out_dir=out_dir,
-            manifest_provenance_value=configured_manifest_provenance,
+            manifest_provenance_value=unscanned_manifest_provenance,
             ci_mode=ci_mode,
             headline_override=headline,
             first_next_action_override=action,
@@ -697,7 +761,7 @@ def run_verify(
             pr_comment_path,
             report=None,
             git_root=git_root,
-            manifest_provenance_value=configured_manifest_provenance,
+            manifest_provenance_value=unscanned_manifest_provenance,
             config_path=config_path,
             config_logical_path=config_relative.as_posix(),
             baseline_path=baseline_path,
@@ -709,9 +773,10 @@ def run_verify(
         )
         return verifier, None, 2
 
-    if not config_path.is_file() and ref_exists(git_root, head):
+    if (not config_path.is_file() or archived_manifest_missing) and ref_exists(git_root, head):
         # A deleted manifest is a removed gate, never first adoption, and a
-        # base that cannot be read cannot show which of the two this is.
+        # base that cannot be read cannot show which of the two this is. A
+        # checkout copy cannot replace a gate removed from an explicit head.
         removal = _probe_manifest_removal(
             git_root=git_root,
             config_relative=config_relative,
@@ -721,14 +786,17 @@ def run_verify(
             auto_base=auto_base,
         )
         if removal.state == "unresolved":
-            status, headline, action = _base_unresolved_route()
+            unresolved = _base_unresolved_route()
             return publish_unscanned(
                 base_ref=None,
-                base_status="ref_missing",
-                diff_status=status,
-                headline=headline,
-                action=action,
-                notes=[*removal.notes, status.detail or headline],
+                base_status=unresolved.base_status,
+                diff_status=unresolved.diff_status,
+                headline=unresolved.headline,
+                action=unresolved.action,
+                notes=[
+                    *removal.notes,
+                    unresolved.diff_status.detail or unresolved.headline,
+                ],
             )
         if removal.state == "unknown":
             assert removal.failure is not None
@@ -759,17 +827,17 @@ def run_verify(
             return publish_unscanned(
                 base_ref=removal.base,
                 base_status="skipped" if removal.base is not None else "not_requested",
-                diff_status=VerifierDiffStatus(
-                    completeness="unavailable",
-                    reason="not_attempted",
-                    detail=(
-                        "verify stopped at the removed manifest; the rest of the "
-                        "change was not read."
-                    ),
-                    remediation=(
-                        "A human decides whether Shipgate may be removed. To "
-                        "verify the change instead, restore the manifest and rerun."
-                    ),
+                diff_status=_diff_status_artifact(
+                    DiffContext(
+                        completeness="unavailable",
+                        # Typed since verifier 0.22 (#1071); 0.21 published
+                        # ``not_attempted`` and only this sentence said why.
+                        reason="manifest_removed",
+                        detail=(
+                            "verify stopped at the removed manifest; the rest "
+                            "of the change was not read."
+                        ),
+                    )
                 ),
                 headline=headline,
                 action=HumanControlAction(kind="stop", why=headline),
@@ -791,16 +859,24 @@ def run_verify(
             except (OSError, ValueError, RuntimeError, ConfigError) as exc:
                 host_comparison = host_comparison_failure(git_root, head if archive_head else None, exc)
         if host_comparison is not None:
+            host_review = None
+            if host_comparison.comparison_status == "comparable" and host_comparison.base_commit:
+                host_review = _host_only_review_control(
+                    workspace=workspace, git_root=git_root, config=config_relative,
+                    base=host_comparison.base_commit,
+                    head=(host_comparison.head_commit or head) if archive_head else None,
+                )
             return run_preview(
                 workspace=workspace, config=config, base=base,
                 head=head if archive_head else None, out=out,
                 pr_comment_style=pr_comment_style, auto_base=auto_base,
-                _host_comparison=host_comparison, _operation="verify",
+                _host_comparison=host_comparison, _host_review=host_review, _operation="verify",
             )
         preview_command = _preview_verify_command(
             workspace=git_root,
             config=config_relative,
             base=base,
+            auto_base=auto_base,
             head=head if archive_head else None,
             out=explicit_output_path(out) if out is not None else None,
             pr_comment_style=pr_comment_style,
@@ -816,10 +892,12 @@ def run_verify(
             input_status=INPUT_UNAVAILABLE,
         )
         message = (
-            f"Shipgate config not found at {_display_path(config_path, git_root)}. "
+            f"Shipgate config not found at {_display_path(config_path, git_root, resolve=False)}. "
             "Correct --config, or run `agents-shipgate verify --preview --json` before "
             "initializing."
         )
+        if ci_mode == "strict":
+            message += " For a host-only comparison, rerun verify in advisory mode."
         verifier = _build_verifier(
             git_root=git_root,
             config_path=config_path,
@@ -974,7 +1052,7 @@ def run_verify(
     if tree_config_relative is not None:
         config_relative = tree_config_relative
 
-    overlay_worktree_manifest = archive_head and config_blob_at_head is False
+    overlay_worktree_manifest = archived_manifest_missing
     worktree_manifest_text: str | None = None
     if not archive_head or overlay_worktree_manifest:
         try:
@@ -1004,14 +1082,14 @@ def run_verify(
             # Nothing to compare against is not an empty comparison: the
             # committed change was never read, so no diff can be published as
             # complete and no merge granted on it (#1023).
-            status, headline, action = _base_unresolved_route()
+            unresolved = _base_unresolved_route()
             return publish_unscanned(
                 base_ref=None,
-                base_status="ref_missing",
-                diff_status=status,
-                headline=headline,
-                action=action,
-                notes=[*base_notes, status.detail or headline],
+                base_status=unresolved.base_status,
+                diff_status=unresolved.diff_status,
+                headline=unresolved.headline,
+                action=unresolved.action,
+                notes=[*base_notes, unresolved.diff_status.detail or unresolved.headline],
             )
 
     base_exists = False
@@ -1310,13 +1388,23 @@ def run_verify(
     diff_from_at_base = diff_from_relative is not None and bool(base) and base_exists
     # Nor does the change under review set its own exit code: whatever the
     # command line leaves open is floored at what the base declares (#1024).
+    # The same read of the base manifest names the files it binds as policy,
+    # which stay trust roots even when the change un-declares them (#1075).
     base_ci: CiConfig | None = None
-    if base and base_exists and (ci_mode is None or fail_on is None):
-        base_ci, base_ci_note = _base_ci_policy(
+    base_manifest: AgentsShipgateManifest | None = None
+    if base and base_exists:
+        base_manifest, base_manifest_problem = _base_manifest(
             git_root=git_root, base=base, config_relative=config_relative
         )
-        if base_ci_note is not None:
-            base_notes.append(base_ci_note)
+        if ci_mode is None or fail_on is None:
+            base_ci, base_ci_note = _base_ci_policy(
+                base_manifest,
+                base_manifest_problem,
+                base=base,
+                config_relative=config_relative,
+            )
+            if base_ci_note is not None:
+                base_notes.append(base_ci_note)
     external_snapshot_paths = [
         path
         for path in [
@@ -1375,21 +1463,26 @@ def run_verify(
 
     try:
         base_reference: Path | None = None
+        diff_from_base: dict[str, str] | None = None
         if diff_from_at_base:
             assert base is not None and diff_from_relative is not None
+            base_reference_commit = commit_sha(git_root, base)
             base_reference, reference_note = _diff_reference_at_base(
                 git_root=git_root,
                 base=base,
+                base_commit=base_reference_commit,
                 relative=diff_from_relative,
                 run_report_dir=run_base_report_dir,
             )
             base_notes.append(reference_note)
+            if base_reference is not None and base_reference_commit is not None:
+                diff_from_base = {"path": diff_from_relative.as_posix(), "commit_sha": base_reference_commit}
         if diff_from is not None and not diff_from_at_base:
             base_status = "diff_from_provided"
             assert static_diff_from_path is not None
             base_report = static_diff_from_path
             base_notes.append(
-                f"Using explicit diff reference: {_display_path(base_report, git_root)}"
+                f"Using explicit diff reference: {_display_path(base_report, git_root, resolve=False)}"
             )
         elif base_reference is not None:
             base_status = "diff_from_provided"
@@ -1418,6 +1511,7 @@ def run_verify(
                 operation_callback=capture_base_operations,
                 engine_requirement_factory=engine_requirement,
                 run_report_dir=run_base_report_dir,
+                progress=progress,
             )
             base_notes.extend(cache_notes)
 
@@ -1458,6 +1552,8 @@ def run_verify(
         if archive_head:
             head_tmp = tempfile.TemporaryDirectory(prefix="agents-shipgate-verify-head-")
             head_tree_dir = Path(head_tmp.name) / "head"
+            if progress is not None:
+                progress("Preparing the head Git tree for verification...")
             archive_verification_tree(git_root, head, head_tree_dir)
             # Resolve once the tree exists. The snapshot matches paths lexically,
             # and on macOS the temporary directory is reached through /var while
@@ -1469,6 +1565,14 @@ def run_verify(
             head_config_path = head_tree_dir / config_relative
             if overlay_worktree_manifest:
                 assert worktree_manifest_text is not None
+                # The archived tree holds the links its commit holds, so the
+                # path is checked before anything is written to it.
+                _reject_symlink_components(
+                    head_tree_dir,
+                    config_relative,
+                    label=f"Head manifest {config_relative.as_posix()}",
+                    allow_filesystem_alias=True,
+                )
                 head_config_path.parent.mkdir(parents=True, exist_ok=True)
                 head_config_path.write_text(worktree_manifest_text, encoding="utf-8")
             _reject_symlink_components(
@@ -1581,6 +1685,25 @@ def run_verify(
                     fail_on=fail_on,
                 )
                 base_notes.extend(ci_notes)
+                judged_against = (
+                    base_manifest,
+                    _manifest_from_text(scan_manifest_text, source=config_relative),
+                )
+                configured_input_roots = _configured_input_trust_roots(
+                    git_root,
+                    policy_packs=policy_pack_paths or [],
+                    baseline=baseline_path,
+                    diff_from=static_diff_from_path,
+                    config_relative=config_relative,
+                    manifests=judged_against,
+                )
+                # The same packs reach the boundary assessment, which then
+                # routes a vendored pack as `check` routes it.
+                declared_policy_packs = manifest_policy_pack_paths(
+                    judged_against,
+                    repository_root=git_root,
+                    config_relative=config_relative,
+                )
                 report, head_exit_code = run_scan(
                     config_path=head_config_path,
                     output_dir=out_dir,
@@ -1627,6 +1750,7 @@ def run_verify(
                         base_comparison_unavailable=base_status
                         in _BASE_COMPARISON_FAILURES,
                         configured_trust_root_inputs=configured_input_roots,
+                        manifest_policy_packs=list(declared_policy_packs),
                         enabled_plugin_hooks=enabled_plugin_hooks,
                         enabled_plugin_hook_issues=tuple(enabled_plugin_hook_issues),
                         openshell_native=native_observation,
@@ -1703,7 +1827,9 @@ def run_verify(
                 capability_lock_diff = review_artifacts.diff
                 capability_attestation_inputs = review_artifacts.attestation
             except Exception as exc:  # noqa: BLE001 - review artifacts never gate.
-                base_notes.append(f"Capability review artifacts unavailable: {exc}")
+                base_notes.append(
+                    format_error_message(exc, label="Capability review artifacts unavailable")
+                )
     except ConfigError as exc:
         scan_error = exc
         head_exit_code = 2
@@ -1795,6 +1921,7 @@ def run_verify(
                     diff_from_path=base_report,
                     authorization_path=authorization,
                     verification_options={
+                        **({"diff_from_base": diff_from_base} if diff_from_base is not None else {}),
                         **({"openshell_native": native_observation.model_dump(mode="json")} if native_observation is not None else {}),
                         "archive_head": archive_head,
                         "baseline_mode": baseline_mode,
@@ -1843,6 +1970,7 @@ def _prepare_base_report(
     operation_callback=None,
     engine_requirement_factory: Callable[[], VerificationEngineRequirement] | None = None,
     run_report_dir: Callable[[], Path] | None = None,
+    progress: Callable[[str], None] | None = None,
 ) -> tuple[
     VerifierBaseStatus,
     str | None,
@@ -1963,6 +2091,8 @@ def _prepare_base_report(
         tmp_root = Path(tmp)
         base_tree_dir = tmp_root / "base"
         base_out = tmp_root / "reports"
+        if progress is not None:
+            progress("Preparing the base Git tree for verification...")
         try:
             archive_verification_tree(git_root, base, base_tree_dir)
         except Exception as exc:  # noqa: BLE001 - optional base enrichment.
@@ -2443,7 +2573,7 @@ def _base_cache_entry(
         "config": config_relative.as_posix(),
         "baseline": {
             "path": (
-                _display_path(baseline_path.resolve(), git_root)
+                _display_path(baseline_path.resolve(), git_root, resolve=False)
                 if baseline_path is not None
                 else None
             ),
@@ -2451,7 +2581,7 @@ def _base_cache_entry(
         },
         "policy_packs": [
             {
-                "path": _display_path(path.resolve(), git_root),
+                "path": _display_path(path.resolve(), git_root, resolve=False),
                 "sha256": _static_input_sha256(path),
             }
             for path in policy_packs
@@ -2644,7 +2774,7 @@ def _bind_changed_files(
         candidate = Path(os.path.abspath(os.path.normpath(os.fspath(root / relative))))
         try:
             metadata = candidate.lstat()
-        except FileNotFoundError:
+        except (FileNotFoundError, NotADirectoryError):
             continue
         except OSError as exc:
             raise ConfigError(
@@ -2715,25 +2845,64 @@ def _configured_input_trust_roots(
     policy_packs: Sequence[Path],
     baseline: Path | None,
     diff_from: Path | None,
+    config_relative: Path,
+    manifests: Sequence[AgentsShipgateManifest | None],
 ) -> dict[str, str]:
     """The in-repository inputs this run was pointed at, by trust-root class.
 
     Like the configured manifest, whatever a run reads as its policy, its
     accepted debt or its comparison reference governs the gate wherever it
     lives, and a change that edits it touches a trust root (#1024). The table
-    of globs cannot know these paths: they exist only on the command line.
+    of globs cannot know these paths: they exist only on the command line or
+    in the manifest.
+
+    A manifest binds two of them (#1075). Each ``checks.policy_packs[].path``
+    is ``policy``, wherever it is: ``**/policies/**`` does not reach the
+    ``vendor/shipgate-policies/org-release.yaml`` that
+    ``docs/organization.md`` recommends. The audit log that vouches for the
+    ``--baseline``, at ``baseline.audit_log`` or beside the baseline, is
+    ``shipgate_state`` like the baseline, when ``baseline.integrity_mode``
+    has the scan read it. Both resolve as the scan resolves them.
+
+    ``manifests`` holds every manifest the change is judged against: the
+    base's, so a change that removes a declaration and edits the file in one
+    diff still touches a trust root, and the head's, which this run loads.
+    Command-line inputs come first, so a path keeps the class they give it.
     """
 
     roots: dict[str, str] = {}
+
+    def add(path: Path | None, trust_root_class: str) -> None:
+        relative = _repository_relative_input(git_root, path)
+        if relative is not None:
+            roots.setdefault(relative.as_posix(), trust_root_class)
+
     for path, trust_root_class in (
         *((pack, "policy") for pack in policy_packs),
         (baseline, "shipgate_state"),
         (diff_from, "shipgate_state"),
     ):
-        relative = _repository_relative_input(git_root, path)
-        if relative is not None:
-            roots.setdefault(relative.as_posix(), trust_root_class)
+        add(path, trust_root_class)
+    for manifest in manifests:
+        if manifest is None:
+            continue
+        # The resolution `check` shares, so the two cannot bind different files.
+        for pack in manifest_policy_pack_paths(
+            (manifest,), repository_root=git_root, config_relative=config_relative
+        ):
+            roots.setdefault(pack, "policy")
+        if baseline is not None and manifest.baseline.integrity_mode != "off":
+            add(
+                _lexical_path(_resolve_audit_log_path(manifest, baseline)),
+                "shipgate_state",
+            )
     return roots
+
+
+def _lexical_path(path: Path) -> Path:
+    """``path`` with ``.`` and ``..`` collapsed and no link followed."""
+
+    return Path(os.path.normpath(os.fspath(path)))
 
 
 _BASE_DIFF_REFERENCE_NAME = "diff-from-reference.json"
@@ -2745,6 +2914,7 @@ def _diff_reference_at_base(
     base: str,
     relative: Path,
     run_report_dir: Callable[[], Path],
+    base_commit: str | None = None,
 ) -> tuple[Path | None, str]:
     """Read an in-repository ``--diff-from`` as the base commit holds it (#1024).
 
@@ -2757,7 +2927,7 @@ def _diff_reference_at_base(
 
     spelled = relative.as_posix()
     found = regular_file_at_ref(
-        git_root, base, relative, max_bytes=_MAX_CACHED_REPORT_BYTES
+        git_root, base_commit or base, relative, max_bytes=_MAX_CACHED_REPORT_BYTES
     )
     if found.state == "present":
         assert found.data is not None
@@ -2779,17 +2949,17 @@ def _diff_reference_at_base(
     )
 
 
-def _base_ci_policy(
+def _base_manifest(
     *,
     git_root: Path,
     base: str,
     config_relative: Path,
-) -> tuple[CiConfig | None, str | None]:
-    """The ``ci`` block the base commit's manifest declares (#1024).
+) -> tuple[AgentsShipgateManifest | None, str | None]:
+    """The manifest the base commit holds, read once (#1024, #1075).
 
-    ``None`` with no note when the base has no manifest at all: the change
+    ``(None, None)`` when the base has no manifest at all: the change
     introduces the gate, and its own declaration is the only one there is.
-    ``None`` with a note when the base manifest cannot be read or validated.
+    ``(None, reason)`` when the base manifest cannot be read or validated.
     """
 
     found = regular_file_at_ref(
@@ -2797,22 +2967,56 @@ def _base_ci_policy(
     )
     if found.state == "absent":
         return None, None
-    reason = found.reason
+    reason = found.reason or "it could not be read"
     if found.state == "present":
         assert found.data is not None
         try:
             return (
-                load_manifest_text(
-                    found.data.decode("utf-8"), source=config_relative
-                ).ci,
+                load_manifest_text(found.data.decode("utf-8"), source=config_relative),
                 None,
             )
         except (AgentsShipgateError, UnicodeDecodeError, ValueError) as exc:
             reason = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
+    return None, reason
+
+
+def _base_ci_policy(
+    manifest: AgentsShipgateManifest | None,
+    problem: str | None,
+    *,
+    base: str,
+    config_relative: Path,
+) -> tuple[CiConfig | None, str | None]:
+    """The ``ci`` block the base commit's manifest declares (#1024).
+
+    ``None`` with no note when the base has no manifest at all. ``None`` with
+    a note when :func:`_base_manifest` could not read or validate it.
+    """
+
+    if manifest is not None:
+        return manifest.ci, None
+    if problem is None:
+        return None, None
     return None, (
         f"The exit policy follows the change's {config_relative.as_posix()}: "
-        f"the copy at {base!r} could not be read ({reason})."
+        f"the copy at {base!r} could not be read ({problem})."
     )
+
+
+def _manifest_from_text(
+    text: str | None, *, source: Path
+) -> AgentsShipgateManifest | None:
+    """The head manifest this run scans, or ``None`` if it does not validate.
+
+    The head scan reports its own manifest error; nothing here adds one.
+    """
+
+    if text is None:
+        return None
+    try:
+        return load_manifest_text(text, source=source)
+    except (AgentsShipgateError, ValueError):
+        return None
 
 
 def _exit_policy_base_floor(
@@ -2931,13 +3135,13 @@ def _rerun_options(
     if fail_on:
         options.extend(["--fail-on", shlex.quote(",".join(fail_on))])
     if baseline_path is not None:
-        options.extend(["--baseline", shlex.quote(_display_path(baseline_path, git_root))])
+        options.extend(["--baseline", shlex.quote(_display_path(baseline_path, git_root, resolve=False))])
     if baseline_mode and baseline_mode != "new-findings":
         options.extend(["--baseline-mode", shlex.quote(baseline_mode)])
     if diff_from is not None:
-        options.extend(["--diff-from", shlex.quote(_display_path(diff_from, git_root))])
+        options.extend(["--diff-from", shlex.quote(_display_path(diff_from, git_root, resolve=False))])
     for pack in policy_pack_paths or []:
-        options.extend(["--policy-pack", shlex.quote(_display_path(pack, git_root))])
+        options.extend(["--policy-pack", shlex.quote(_display_path(pack, git_root, resolve=False))])
     if plugins_enabled is False:
         options.append("--no-plugins")
     if strict_plugins:
@@ -4105,7 +4309,9 @@ def _bounded(value: str, max_chars: int) -> str:
         return value
     if max_chars <= len(_ELLIPSIS):
         return _ELLIPSIS[:max_chars]
-    return value[: max_chars - len(_ELLIPSIS)].rstrip() + _ELLIPSIS
+    # Never through a ``[REDACTED:…]`` marker: half of one reads as text the
+    # repository wrote (#1079 review).
+    return truncate_redacted(value, max_chars - len(_ELLIPSIS)).rstrip() + _ELLIPSIS
 
 
 def _bounded_bytes(value: str, max_bytes: int) -> str:
@@ -4118,7 +4324,9 @@ def _bounded_bytes(value: str, max_bytes: int) -> str:
     if max_bytes <= len(marker):
         return ""
     kept = encoded[: max_bytes - len(marker)].decode("utf-8", errors="ignore")
-    return kept.rstrip() + _ELLIPSIS
+    # ``kept`` is a codepoint prefix of ``value``; shorten it further rather
+    # than end inside a ``[REDACTED:…]`` marker (#1079 review).
+    return truncate_redacted(value, len(kept)).rstrip() + _ELLIPSIS
 
 
 def _fit_sentences(sentences: Sequence[str], budget: int) -> str:
@@ -4427,10 +4635,19 @@ def _derive_verifier_control(
     # read the change and reach a determination it can stand behind? Publishing
     # asserts something about an evaluated change, so no route may claim it
     # without all four parts — not the repair route, and not the human one.
+    #
+    # A changed host configuration the reader could not read is part of the
+    # change this run did not read (#1154). Its evidence gap already holds the
+    # decision at ``insufficient_evidence``; without this the human route below
+    # still offered to publish it, which `check` refuses for the same file.
     read_the_change = bool(
         execution == "succeeded"
         and release_decision is not None
         and diff_status.completeness == "complete"
+        and not any(
+            is_unread_changed_input_gap(gap)
+            for gap in release_decision.evidence_coverage.evidence_gaps
+        )
     )
     subject_evaluated = bool(
         read_the_change
@@ -4517,15 +4734,10 @@ def _derive_verifier_control(
             allowed_next_commands=commands,
         )
 
-    if execution == "failed" and base_status in {"ref_missing", "archive_failed"}:
-        expects = base_ref or "the requested base and head refs"
+    if execution == "failed" and base_status in UNAVAILABLE_BASE_STATUSES:
         return derive_agent_control(
             reason=reason,
-            next_action=CodingAgentFetchBaseAction(
-                kind="fetch_base",
-                expects=expects,
-                why="Make the requested diff refs available locally, then rerun verify.",
-            ),
+            next_action=_unavailable_base_action(base_status, base_ref),
             verify_required=True,
         )
 
@@ -4820,16 +5032,16 @@ def _build_verifier(
         report,
         manifest_introduced=manifest_introduced,
     )
-    # ``ref_missing``/``archive_failed`` are unknown-base states: the run
-    # already carries its own recovery action, and a repair task derived from a
-    # comparison that never happened would be guesswork. ``missing_manifest``
-    # is not in that class — the base was read successfully and simply has no
-    # gate yet — so a first adoption gets a real fix_task instead of nothing to
-    # act on.
-    safe_recovery = first_next_action_override is not None or base_status in {
-        "ref_missing",
-        "archive_failed",
-    }
+    # ``ref_missing``/``base_unresolved``/``archive_failed`` are unknown-base
+    # states: the run already carries its own recovery action, and a repair
+    # task derived from a comparison that never happened would be guesswork.
+    # ``missing_manifest`` is not in that class — the base was read
+    # successfully and simply has no gate yet — so a first adoption gets a real
+    # fix_task instead of nothing to act on.
+    safe_recovery = (
+        first_next_action_override is not None
+        or base_status in UNAVAILABLE_BASE_STATUSES
+    )
     # Hoisted so the fix task and the withholding note below are answered from
     # one set of values. Recomputing either beside the second caller would be a
     # second implementation of the route's own preconditions, and the failure
@@ -4856,12 +5068,13 @@ def _build_verifier(
             base_ref=base,
             head_ref=head,
             manifest_introduced=manifest_introduced,
-            config=_display_path(config_path, git_root),
+            config=_display_path(config_path, git_root, resolve=False),
             worktree=worktree,
             rerun_options=rerun_options,
             report_path=resolved_report_path,
             repair_subject_available=repair_subject_available,
             configured_gate_introduced=configured_gate_introduced,
+            workspace=str(git_root),
         )
     )
     if fix_task is not None and durable_adoption_command is not None:
@@ -4916,7 +5129,7 @@ def _build_verifier(
         capability_review=capability_review,
         manifest_introduced=manifest_introduced,
         pure_adoption_review=pure_adoption_review,
-        configured_manifest=_display_path(config_path, git_root),
+        configured_manifest=_display_path(config_path, git_root, resolve=False),
         # Order is the whole point of passing both, because ``_fit_sentences``
         # keeps a *prefix* of whole sentences: whichever is second is the one a
         # long blocker title deletes. Provenance stays first. Its clause names
@@ -4958,7 +5171,7 @@ def _build_verifier(
         ),
         manifest_introduced=manifest_introduced,
         pure_adoption_review=pure_adoption_review,
-        configured_manifest=_display_path(config_path, git_root),
+        configured_manifest=_display_path(config_path, git_root, resolve=False),
         # Only a working-tree run can hold an uncommitted declaration, and only
         # that run's comparison ref carries the manifest the receipt was
         # written against. A ref-bound run evaluates committed objects and has
@@ -4969,7 +5182,7 @@ def _build_verifier(
     return VerifierArtifact(
         declaration_continuation=declaration_continuation,
         workspace=str(git_root),
-        config=_display_path(config_path, git_root),
+        config=_display_path(config_path, git_root, resolve=False),
         base_ref=base,
         head_ref=head,
         changed_files=changed_files,
@@ -5015,7 +5228,7 @@ def _build_verifier(
         fix_task=fix_task,
         forbidden_file_edits=list(PROTECTED_FILE_EDITS),
         conditional_file_edits=conditional_instruction_edits(
-            workspace=git_root, config=_display_path(config_path, git_root), canonical=True,
+            workspace=git_root, config=_display_path(config_path, git_root, resolve=False), canonical=True,
         ),
         forbidden_actions=list(FORBIDDEN_SHORTCUTS),
         artifacts=artifacts,
@@ -5053,7 +5266,7 @@ def _artifact_paths(
             **candidates,
         }
     return {
-        key: _display_path(path.resolve(), git_root)
+        key: _display_path(path.resolve(), git_root, resolve=False)
         for key, path in candidates.items()
         if key
         in {
@@ -5071,30 +5284,38 @@ def _artifact_paths(
     }
 
 
-def _remove_scan_artifacts(out_dir: Path) -> None:
+def _remove_scan_artifacts(out_dir: Path, *, strict: bool = False) -> None:
     for name in (
-        "report.md",
-        "report.json",
-        "report.sarif",
-        "packet.md",
-        "packet.json",
-        "packet.html",
-        "packet.pdf",
+        *SCAN_REPORT_ARTIFACT_NAMES,
         "capabilities.lock.json",
         "base.capabilities.lock.json",
         "capability-lock-diff.json",
         "capability-lock-diff.md",
         CAPABILITY_DELTA_ATTESTATION_FILENAME,
+        CAPABILITY_DELTA_ATTESTATION_V2_FILENAME,
         HUMAN_REVIEW_REQUEST_FILENAME,
-        # Remediation instructions must not outlive the report they describe:
-        # an early verifier reset would otherwise clear report.json and leave a
-        # scaffold behind asking for declarations nothing is measuring.
-        SUGGESTED_DECLARATIONS_FILENAME,
     ):
         path = out_dir / name
-        if path.is_file() or path.is_symlink():
-            with contextlib.suppress(OSError):
-                path.unlink()
+        try:
+            # The contained remover every reports-directory cleanup uses
+            # (#1031): a link or special file under one of these names is
+            # never followed or dropped. A strict cleanup refuses the run; a
+            # best-effort one leaves the entry in place, as it leaves any
+            # entry it cannot remove.
+            removed = remove_contained(path, root=out_dir)
+        except UnsafeOutputPathError:
+            if strict:
+                raise
+        except OSError as exc:
+            if strict:
+                raise ArtifactLifecycleError(path, exc) from exc
+        else:
+            # A directory under an artifact name is left alone by the remover;
+            # a strict cleanup still cannot claim the name is clear.
+            if strict and not removed and os.path.lexists(path):
+                raise ArtifactLifecycleError(
+                    path, IsADirectoryError(f"{path} is not a file")
+                )
 
 
 def _apply_authorization_overlay(
@@ -5353,6 +5574,7 @@ def _write_artifacts(
         logical_base_report = _display_path(
             portable_diff_from_path.resolve(),
             git_root,
+            resolve=False,
         )
         verifier.artifacts["verification_base_report_json"] = logical_base_report
         verifier.base_report_json = logical_base_report
@@ -5387,10 +5609,13 @@ def _write_artifacts(
         json.dumps(initial_handoff.model_dump(mode="json"), indent=2, sort_keys=True),
         encoding="utf-8",
     )
-    # A missing or invalid manifest cannot yield a reproducible request
-    # identity.  Error artifacts remain useful diagnostics, but they are not a
-    # trusted receipt and downstream consumers must reject their absence.
-    if not config_path.is_file() or not ref_exists(git_root, verifier.head_ref):
+    # A manifest absent from the evaluated inputs cannot yield a reproducible
+    # request identity, even if another checkout has a copy at the same path.
+    if (
+        manifest_provenance_value == "absent"
+        or not config_path.is_file()
+        or not ref_exists(git_root, verifier.head_ref)
+    ):
         _publish_run_control(
             verifier=verifier,
             out_dir=verifier_path.parent,
@@ -5502,7 +5727,7 @@ def _write_artifacts(
     logical_config = config_logical_path or (
         config_path.resolve().relative_to(resolved_input_root).as_posix()
         if resolved_input_root in config_path.resolve().parents
-        else _display_path(config_path.resolve(), git_root)
+        else _display_path(config_path.resolve(), git_root, resolve=False)
     )
     resolved_date = evaluation_date or commit_date(git_root, verifier.head_ref)
     base_commit = commit_sha(git_root, verifier.base_ref) if verifier.base_ref else None
@@ -5610,7 +5835,7 @@ def _write_artifacts(
         native_evidence = NativeEvidence.model_validate({"observation": plan.inputs.options["openshell_native"],
             "request_id": plan.request_id, "subject": plan.subject.model_dump(mode="json")})
         native_path.write_text(json.dumps(native_evidence.model_dump(mode="json"), indent=2, sort_keys=True), encoding="utf-8")
-        verifier.artifacts["openshell_native_json"] = _display_path(native_path, git_root)
+        verifier.artifacts["openshell_native_json"] = _display_path(native_path, git_root, resolve=False)
     unit_result = build_unit_result(
         plan=plan,
         status=("succeeded" if verifier.execution in {"succeeded", "skipped"} else "failed"),
@@ -5648,7 +5873,7 @@ def _write_artifacts(
             encoding="utf-8",
         )
         verifier.artifacts["human_review_request_json"] = _display_path(
-            review_request_path.resolve(), git_root
+            review_request_path.resolve(), git_root, resolve=False
         )
     _write_capability_delta_attestation(
         verifier=verifier,
@@ -5688,7 +5913,7 @@ def _write_artifacts(
             encoding="utf-8",
         )
         verifier.artifacts["human_authorization_json"] = _display_path(
-            authorization_artifact.resolve(), git_root
+            authorization_artifact.resolve(), git_root, resolve=False
         )
     if report is not None:
         report.request_id = plan.request_id
@@ -6272,6 +6497,12 @@ def _write_capability_delta_attestation(
 
     Never gates and never raises: a review artifact that could not be produced
     is a note on the run, not a failure of it.
+
+    Two versions from one projection: ``capability-delta-attestation.json``
+    (``v1``, frozen, unchanged) and ``capability-delta-attestation.v2.json``
+    (``v2``, which also publishes each tool's definition digests, so a rewritten
+    tool description is a row). The payload's evolution policy publishes both
+    for a cycle rather than bending ``v1``.
     """
 
     if inputs is None:
@@ -6289,30 +6520,38 @@ def _write_capability_delta_attestation(
             "--head <ref> to attest the committed state."
         )
         return
-    try:
-        attestation = project_capability_delta_attestation(
-            inputs.base_facts,
-            inputs.head_facts,
-            subject_name=git.repository_id,
-            base_tree_sha=git.base_tree_sha,
-            head_tree_sha=git.head_tree_sha,
-            head_commit_sha=git.head_commit_sha,
-            base_analysis_coverage=inputs.base_coverage,
-            head_analysis_coverage=inputs.head_coverage,
-            verification=CapabilityDeltaVerificationRef(
-                status="bound",
-                input_set_id=plan.inputs.input_set_id,
-                subject_id=plan.subject.subject_id,
-            ),
-        )
-        path = out_dir / CAPABILITY_DELTA_ATTESTATION_FILENAME
-        path.write_text(render_attestation_json(attestation), encoding="utf-8")
-    except Exception as exc:  # noqa: BLE001 - review artifacts never gate.
-        verifier.base_notes.append(f"Capability delta attestation unavailable: {exc}")
-        return
-    verifier.artifacts[CAPABILITY_DELTA_ATTESTATION_ARTIFACT_KEY] = _display_path(
-        path.resolve(), git_root
-    )
+    for version, filename, artifact_key in (
+        (1, CAPABILITY_DELTA_ATTESTATION_FILENAME, CAPABILITY_DELTA_ATTESTATION_ARTIFACT_KEY),
+        (2, CAPABILITY_DELTA_ATTESTATION_V2_FILENAME, CAPABILITY_DELTA_ATTESTATION_V2_ARTIFACT_KEY),
+    ):
+        try:
+            attestation = project_capability_delta_attestation(
+                inputs.base_facts,
+                inputs.head_facts,
+                subject_name=git.repository_id,
+                base_tree_sha=git.base_tree_sha,
+                head_tree_sha=git.head_tree_sha,
+                head_commit_sha=git.head_commit_sha,
+                base_analysis_coverage=inputs.base_coverage,
+                head_analysis_coverage=inputs.head_coverage,
+                verification=CapabilityDeltaVerificationRef(
+                    status="bound",
+                    input_set_id=plan.inputs.input_set_id,
+                    subject_id=plan.subject.subject_id,
+                ),
+                version=version,  # type: ignore[arg-type]
+            )
+            path = out_dir / filename
+            path.write_text(render_attestation_json(attestation), encoding="utf-8")
+        except Exception as exc:  # noqa: BLE001 - review artifacts never gate.
+            label = "" if version == 1 else f" (v{version})"
+            verifier.base_notes.append(
+                format_error_message(
+                    exc, label=f"Capability delta attestation{label} unavailable"
+                )
+            )
+            continue
+        verifier.artifacts[artifact_key] = _display_path(path.resolve(), git_root, resolve=False)
 
 
 def _load_base_capability_lock(
@@ -6362,9 +6601,17 @@ def _resolve_out_dir(
     by, so a refresh from any directory finds what this run published (#575).
     """
 
-    if out is not None:
-        return explicit_output_path(out).resolve()
-    return default_reports_dir(requested_workspace).resolve()
+    spelled = (
+        explicit_output_path(out)
+        if out is not None
+        else default_reports_dir(requested_workspace)
+    )
+    # Before it is resolved: a link committed at the reports directory, or at
+    # any directory between the repository root and it, would otherwise be
+    # followed here and every artifact written outside the checkout (#1031).
+    # Links above the repository are the operator's choice.
+    refuse_links_inside(spelled, git_root)
+    return spelled.resolve()
 
 
 def _resolve_under_workspace(workspace: Path, path: Path) -> Path:
@@ -6490,22 +6737,26 @@ def _reject_symlink_components(
     """Reject a manifest reached through a symlink or filesystem alias."""
 
     issue = inspect_lexical_path_identity(root, relative)
+    while issue is not None and issue.kind == "alias" and allow_filesystem_alias and issue.actual is not None:
+        # Git can materialize a tracked path with a different Unicode or case
+        # spelling. The same-entry match identifies the stored component.
+        # Hold it and the rest of the path to the same no-link rule.
+        if os.path.islink(issue.actual):
+            requested = _display_path(issue.requested, root, resolve=False)
+            raise ConfigError(f"{label} must not contain symlink components: {requested}")
+        stored = Path(issue.actual).relative_to(root)
+        remaining = relative.parts[len(Path(issue.requested).relative_to(root).parts):]
+        relative = Path(*stored.parts, *remaining)
+        issue = inspect_lexical_path_identity(root, relative)
+
     if issue is None:
         return
-    requested = _display_path(issue.requested, root)
+    requested = _display_path(issue.requested, root, resolve=False)
     if issue.kind == "symlink":
         raise ConfigError(f"{label} must not contain symlink components: {requested}")
     if issue.kind == "alias":
-        if allow_filesystem_alias and issue.actual is not None:
-            # Git can materialize the same tracked path with a precomposed
-            # Unicode or index-canonical case spelling. The worktree-side
-            # config identity was already validated before archiving, and
-            # checks compare the two spellings by same-entry identity. An
-            # unresolved alias (``actual is None``) did not prove that
-            # same-entry relationship and therefore remains fail-closed.
-            return
         actual = (
-            _display_path(issue.actual, root)
+            _display_path(issue.actual, root, resolve=False)
             if issue.actual is not None
             else "a differently spelled filesystem entry"
         )
@@ -6625,7 +6876,7 @@ def _stable_archive_error(
 ) -> str:
     """Remove random temporary-root spellings from public verifier evidence."""
 
-    detail = str(exc) or type(exc).__name__
+    detail = format_exception_text(exc, validation_label="Invalid input") or type(exc).__name__
     spellings = {str(archive_root), str(archive_root.absolute())}
     try:
         spellings.add(str(archive_root.resolve()))
@@ -6634,13 +6885,6 @@ def _stable_archive_error(
     for spelling in sorted(spellings, key=len, reverse=True):
         detail = detail.replace(spelling, f"<{label}>")
     return detail
-
-
-def _display_path(path: Path, root: Path) -> str:
-    try:
-        return path.relative_to(root).as_posix()
-    except ValueError:
-        return str(path)
 
 
 def _write_portable_static_input(
@@ -6679,7 +6923,7 @@ def _reject_output_input_overlap(
             continue
         raise ConfigError(
             f"Verifier --out overlaps the {label} input at "
-            f"{_display_path(candidate, git_root)}."
+            f"{_display_path(candidate, git_root, resolve=False)}."
         )
 
 
@@ -6760,7 +7004,7 @@ def _reject_output_directory_content(
     if refusal is None:
         return
     default = is_default_reports_dir(workspace, out_dir)
-    shown = _display_path(out_dir, git_root)
+    shown = _display_path(out_dir, git_root, resolve=False)
     subject = (
         f"Verifier --out {shown}"
         if explicit
@@ -7144,6 +7388,7 @@ def _preview_verify_command(
     base: str | None,
     head: str | None,
     out: Path | None,
+    auto_base: bool,
     pr_comment_style: str = "capability-review",
     preview: bool = False,
     scope: ChangeScope | None = None,
@@ -7164,6 +7409,8 @@ def _preview_verify_command(
         parts.append("--preview")
     if base is not None:
         parts.extend(["--base", base])
+    elif not auto_base:
+        parts.append("--no-base")
     if head is not None:
         parts.extend(["--head", head])
     if out is not None:
@@ -7189,6 +7436,50 @@ def _without_github_step_summary():
             os.environ["GITHUB_STEP_SUMMARY"] = prior
 
 
+def _host_only_review_control(
+    *, workspace: Path, git_root: Path, config: Path, base: str, head: str | None,
+) -> AgentControl | None:
+    """Check review obligations on the same Git subject as a host-only run."""
+    from agents_shipgate.cli.agent_result import (
+        build_agent_boundary_result,
+        git_boundary_change_set,
+    )
+
+    try:
+        changes = git_boundary_change_set(
+            workspace=workspace, base=base, head=head, config_path=git_root / config,
+        )
+        result = build_agent_boundary_result(
+            workspace=git_root, requested_workspace=workspace, config=git_root / config,
+            diff_text=changes.diff_text, policy=None, input_mode=changes.mode,
+            input_issues=list(changes.issues), changed_files_override=list(changes.changed_paths),
+            base=changes.resolved_base, head=changes.resolved_head,
+            manifest_text_snapshot=changes.manifest_text_snapshot,
+        )
+    except (OSError, ValueError, RuntimeError, AgentsShipgateError):
+        reason = "The host boundary could not be checked on this Git comparison."
+        return derive_agent_control(
+            reason=reason, next_action=HumanControlAction(kind="stop", why=reason),
+        )
+    return result.control if result.control.human_review.required else None
+
+
+def _host_only_comparison_headline(comparison: HostComparison) -> str:
+    rows = len(comparison.rows)
+    if comparison.comparison_status == "comparable":
+        return (
+            f"{rows} repository-declared host capability row(s). "
+            "Advisory comparison only; no application release policy configured."
+        )
+    if comparison.comparison_status == "partial":
+        return (
+            f"Host comparison is partial: {rows} repository-declared host capability "
+            "row(s) outside what it could not compare, listed under host_comparison "
+            "in verifier.json; review its input limits before interpreting changes."
+        )
+    return "Host comparison is incomplete; review its input limits before interpreting changes."
+
+
 @owns_current_control("preview")
 def run_preview(
     *,
@@ -7200,6 +7491,7 @@ def run_preview(
     pr_comment_style: str = "capability-review",
     auto_base: bool = False,
     _host_comparison=None,
+    _host_review: AgentControl | None = None,
     _operation: str = "preview",
 ) -> tuple[VerifierArtifact, None, int]:
     """Lightweight relevance check for ``agents-shipgate verify --preview``.
@@ -7265,28 +7557,56 @@ def run_preview(
     agent_handoff_path = out_dir / "agent-handoff.json"
     pr_comment_path = out_dir / "pr-comment.md"
     manifest_present = config_path.is_file()
+    if not manifest_present:
+        _remove_scan_artifacts(out_dir, strict=True)
 
     changed_files: list[str] = []
     diff_text = ""
     notes: list[str] = []
     diff_input: DiffContext | None = None
-    if base is None and auto_base:
+    base_unresolved: _BaseUnresolvedStop | None = None
+    compared_base = _host_comparison.base_commit if _host_comparison is not None else None
+    compared_head = head or "HEAD"
+    if _host_comparison is not None and compared_base is not None:
+        if _host_comparison.input_identity is not None:
+            base = _host_comparison.input_identity.base_ref
+        if head is not None:
+            compared_head = _host_comparison.head_commit or head
+    elif base is None and in_git and (auto_base or head is not None):
         try:
-            detection = detect_default_base_with_notes(root, head or "HEAD")
-        except Exception:  # noqa: BLE001 - preview must never crash.
-            detection = None
-        if detection is not None:
-            notes.extend(detection.notes)
-            if detection.base is not None:
-                base = detection.base
-                notes.append(
-                    f"Auto-detected base {detection.base!r} for diff context; "
-                    "pass --base to override or --no-base to disable."
+            head_available = ref_exists(root, head or "HEAD")
+            detection = resolve_verify_base(root, head or "HEAD") if head_available and auto_base else None
+        except Exception as exc:  # noqa: BLE001 - preview must never crash.
+            diff_input = _as_diff_context(exc)
+        else:
+            if head is not None and not head_available:
+                diff_input = DiffContext(
+                    completeness="unavailable",
+                    reason="refs_missing",
+                    detail=f"Head ref does not exist locally: {head}",
                 )
-    if base:
+                notes.append(diff_input.note)
+            if detection is not None:
+                notes.extend(detection.notes)
+                if detection.base is not None:
+                    base = detection.base
+                    notes.append(
+                        f"Auto-detected base {detection.base!r} for diff context; "
+                        "pass --base to override or --no-base to disable."
+                    )
+                elif not detection.resolved:
+                    base_unresolved = _base_unresolved_route()
+                    diff_input = DiffContext(
+                        completeness="unavailable",
+                        reason=base_unresolved.diff_status.reason,
+                        detail=base_unresolved.diff_status.detail or "",
+                    )
+                    notes.append(base_unresolved.headline)
+    comparison_base = compared_base or base
+    if comparison_base:
         try:
             git_root = ensure_git_workspace(root)
-            collected = _collect_diff(git_root, base, head or "HEAD")
+            collected = _collect_diff(git_root, comparison_base, compared_head)
         except Exception as exc:  # noqa: BLE001 - preview must never crash.
             collected = _as_diff_context(exc)
         changed_files = list(collected.changed_files)
@@ -7308,7 +7628,8 @@ def run_preview(
             # The merge base, not the base ref: comparing against the tip of
             # the base branch would report its own commits as this change.
             comparison_ref = (
-                require_merge_base_sha(root, base, "HEAD") if base else "HEAD"
+                compared_base
+                or (require_merge_base_sha(root, base, "HEAD") if base else "HEAD")
             )
             worktree_paths, worktree_diff = working_tree_context(
                 root,
@@ -7322,7 +7643,7 @@ def run_preview(
                 "rests on committed evidence alone."
             )
         if worktree_paths or worktree_diff:
-            if base and diff_input is None:
+            if comparison_base and diff_input is None:
                 # One comparison, exactly as the verifier does it: overlapping
                 # paths must appear once at their effective content, not twice.
                 changed_files = list(worktree_paths)
@@ -7344,8 +7665,8 @@ def run_preview(
         root=root,
         changed_files=changed_files,
         limit=requested_root,
-        head=head,
-        base=base,
+        head=compared_head if head is not None else None,
+        base=comparison_base,
     )
     host_comparison = _host_comparison
     if host_comparison is None and not manifest_present and diff_input is None:
@@ -7407,6 +7728,7 @@ def run_preview(
         workspace=workspace,
         config=config,
         base=base,
+        auto_base=auto_base,
         head=head,
         out=explicit_output_path(out) if out is not None else None,
         pr_comment_style=pr_comment_style,
@@ -7415,6 +7737,7 @@ def run_preview(
         workspace=workspace,
         config=config,
         base=base,
+        auto_base=auto_base,
         head=head,
         out=explicit_output_path(out) if out is not None else None,
         pr_comment_style=pr_comment_style,
@@ -7436,14 +7759,24 @@ def run_preview(
     # is not configured here" would answer a question nobody asked and bury the
     # fact that the PR was never inspected — and an unadopted repo reached over a
     # shallow or blobless clone is exactly where this failure lands.
-    if diff_input is not None:
-        next_action: AgentControlAction = _diff_failure_action(
-            diff_input,
-            expects=(
-                f"{base}...{head or 'HEAD'}"
-                if base
-                else (head or "the requested base and head refs")
-            ),
+    next_action: AgentControlAction
+    if _host_review is not None:
+        assert isinstance(_host_review.next_action, HumanControlAction)
+        assert host_comparison is not None
+        next_action = _host_review.next_action
+        headline = _host_only_comparison_headline(host_comparison)
+    elif diff_input is not None:
+        next_action = (
+            base_unresolved.action
+            if base_unresolved is not None
+            else _diff_failure_action(
+                diff_input,
+                expects=(
+                    f"{base}...{head or 'HEAD'}"
+                    if base
+                    else (head or "the requested base and head refs")
+                ),
+            )
         )
         read = (
             "could only partly read"
@@ -7510,6 +7843,7 @@ def run_preview(
                 workspace=workspace,
                 config=config,
                 base=base,
+                auto_base=auto_base,
                 head=head,
                 out=explicit_output_path(out) if out is not None else None,
                 pr_comment_style=pr_comment_style,
@@ -7556,20 +7890,22 @@ def run_preview(
                 kind="fetch_base", expects="complete Git history",
                 why="The checkout is shallow. Run git fetch --unshallow (or use fetch-depth: 0 in CI), then rerun the same comparison.",
             )
-        headline = (
-            f"{len(host_comparison.rows)} repository-declared host capability row(s). "
-            "Advisory comparison only; no application release policy configured."
-            if host_comparison.comparison_status == "comparable"
-            # Partial (#808): the rows are known, the comparison is not whole,
-            # and the route is the incomplete one's. The rows are named where
-            # they are published: the control envelope's `capability_rows`
-            # projects a partial comparison as incomparable, with none.
-            else f"Host comparison is partial: {len(host_comparison.rows)} repository-declared "
-            "host capability row(s) outside what it could not compare, listed under "
-            "host_comparison in verifier.json; review its input limits before interpreting changes."
-            if host_comparison.comparison_status == "partial"
-            else "Host comparison is incomplete; review its input limits before interpreting changes."
-        )
+        elif _operation == "verify":
+            command = [
+                "agents-shipgate", "check", "--workspace", str(requested_root),
+                "--config", str(config_path), "--format", "agent-control-json",
+            ]
+            check_base = host_comparison.base_commit or base
+            if check_base is not None:
+                command.extend(["--base", check_base])
+            if head is not None:
+                command.extend(["--head", host_comparison.head_commit or head])
+            next_action = CodingAgentCommandAction(
+                kind="verify",
+                command=retarget_command(join_argv(command)),
+                why="Run the local boundary check on these inputs to reach a review or completion state.",
+            )
+        headline = _host_only_comparison_headline(host_comparison)
     elif resolution.contested:
         # Several projects own part of this change. `init` at the root would
         # refuse deterministically, so recommending it would be recommending
@@ -7634,20 +7970,28 @@ def run_preview(
         reason=headline,
         next_action=next_action,
         verify_required=True,
+        human_review_why=_host_review.human_review.why if _host_review else None,
+        required_reviewers=_host_review.human_review.required_reviewers if _host_review else (),
         allowed_next_commands=(
             [next_action.command] if isinstance(next_action, CodingAgentCommandAction) else []
         ),
     )
     verifier = VerifierArtifact(
         workspace=str(root),
-        config=_display_path(config_path, root),
+        config=_display_path(config_path, root, resolve=False),
         base_ref=base,
         head_ref=head or "HEAD",
         changed_files=changed_files,
         diff_text_available=bool(diff_text),
-        diff_status=_diff_status_artifact(diff_input),
+        diff_status=(
+            base_unresolved.diff_status
+            if base_unresolved is not None
+            else _diff_status_artifact(diff_input)
+        ),
         trigger=_embedded_trigger(trigger),
-        base_status="not_requested",
+        base_status=(
+            base_unresolved.base_status if base_unresolved is not None else "not_requested"
+        ),
         base_notes=notes,
         execution="not_run",
         head_status="not_run",
@@ -7662,14 +8006,14 @@ def run_preview(
         headline=headline,
         forbidden_file_edits=list(PROTECTED_FILE_EDITS),
         conditional_file_edits=conditional_instruction_edits(
-            workspace=root, config=_display_path(config_path, root), canonical=True,
+            workspace=root, config=_display_path(config_path, root, resolve=False), canonical=True,
         ),
         forbidden_actions=list(FORBIDDEN_SHORTCUTS),
         artifacts={
-            "verifier_json": _display_path(verifier_path.resolve(), root),
-            "verify_run_json": _display_path(verify_run_path.resolve(), root),
-            "agent_handoff_json": _display_path(agent_handoff_path.resolve(), root),
-            "pr_comment": _display_path(pr_comment_path.resolve(), root),
+            "verifier_json": _display_path(verifier_path.resolve(), root, resolve=False),
+            "verify_run_json": _display_path(verify_run_path.resolve(), root, resolve=False),
+            "agent_handoff_json": _display_path(agent_handoff_path.resolve(), root, resolve=False),
+            "pr_comment": _display_path(pr_comment_path.resolve(), root, resolve=False),
         },
     )
     _write_artifacts(

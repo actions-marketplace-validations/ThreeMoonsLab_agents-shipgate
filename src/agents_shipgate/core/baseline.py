@@ -15,12 +15,13 @@ from agents_shipgate.core.baseline_audit import (
     append_audit_entry,
     compute_baseline_hash,
     compute_baseline_hash_from_file,
-    latest_audit_entry,
+    latest_entry_for_baseline,
     read_audit_log,
+    recorded_baseline_name,
     utc_now_isoformat,
 )
-from agents_shipgate.core.check_ids import LEGACY_CHECK_ID_ALIASES
-from agents_shipgate.core.errors import InputParseError
+from agents_shipgate.core.check_ids import retired_check_ids
+from agents_shipgate.core.errors import InputParseError, format_error_message
 from agents_shipgate.core.evaluation_clock import trust_expiry_date
 from agents_shipgate.core.findings.identity import (
     legacy_policy_routing_fingerprint,
@@ -191,7 +192,9 @@ def write_baseline(
     if path.exists():
         try:
             hash_before = compute_baseline_hash_from_file(path)
-        except OSError:
+        except (OSError, ValueError):
+            # Unreadable, not UTF-8, or not a regular file: a corrupt prior
+            # baseline must not block the save that repairs it.
             hash_before = None
     path.parent.mkdir(parents=True, exist_ok=True)
     canonical = baseline.model_dump_json(indent=2, exclude_none=False) + "\n"
@@ -238,7 +241,9 @@ def load_baseline(path: Path) -> BaselineFile:
     try:
         return BaselineFile.model_validate_json(read_static_input_text(path))
     except (OSError, UnicodeDecodeError, ValidationError, ValueError) as exc:
-        raise InputParseError(f"Invalid baseline file {path}: {exc}") from exc
+        raise InputParseError(
+            format_error_message(exc, label=f"Invalid baseline file {path}")
+        ) from exc
 
 
 # --- Debt status (exception-workflow reporting and gating) ----------------
@@ -651,12 +656,21 @@ def _verify_audit_log_alignment(
     log_path: Path,
     baseline: BaselineFile,
 ) -> list[BaselineIntegrityIssue]:
-    """Hash baseline vs. latest audit entry's hash_after; report mismatch.
+    """Hash baseline vs. its latest audit entry's hash_after; report mismatch.
 
-    A baseline with zero findings and no audit log is a fresh / unsaved
-    state — not an integrity violation. Only flag when the baseline
+    "Its" is load-bearing (#1030): several baselines can share one
+    directory and so one log, and only a row recorded for this baseline
+    (``audit_entry_records_baseline``) vouches for it. Comparing against
+    the log's last row let saving ``baseline-prod.json`` fail an untouched
+    ``baseline.json``, and let a copy of the sibling saved last pass.
+
+    A baseline with zero findings and no audit log, or an empty one, is a
+    fresh / unsaved state — not an integrity violation. When the log holds
+    only other baselines' rows, the exemption is narrower: the baseline
+    must also carry no surface facts, which ``scan --baseline`` would
+    otherwise diff against unvouched. Otherwise flag when the baseline
     contains entries (i.e., someone took the trouble to populate it)
-    but no audit row exists, or the most recent audit row's
+    but no audit row for it exists, or its most recent audit row's
     ``hash_after`` disagrees with the file on disk.
     """
     if not log_path.exists():
@@ -676,7 +690,7 @@ def _verify_audit_log_alignment(
             )
         ]
     try:
-        latest = latest_audit_entry(log_path)
+        entries = read_audit_log(log_path)
     except InputParseError as exc:
         return [
             BaselineIntegrityIssue(
@@ -692,18 +706,59 @@ def _verify_audit_log_alignment(
                 },
             )
         ]
+    latest = latest_entry_for_baseline(entries, baseline_path)
     if latest is None:
-        if not baseline.findings:
+        if not entries:
+            if not baseline.findings:
+                return []
+            return [
+                BaselineIntegrityIssue(
+                    kind="missing_audit_log",
+                    default_severity="critical",
+                    title="Audit log exists but is empty",
+                    evidence={
+                        "baseline_path": str(baseline_path),
+                        "audit_log_path": str(log_path),
+                        "entry_count": len(baseline.findings),
+                        "kind": "missing_audit_log",
+                    },
+                )
+            ]
+        # The log has rows, but every one was written by a save of another
+        # baseline: a sibling in the same directory, or this file under an
+        # earlier name (a rename or copy carries no audit history). Name
+        # what the log does record so the fix is evident; never fall back
+        # to another baseline's row, which is what let one save fail or
+        # pass a different file (#1030).
+        #
+        # Only a baseline that carries nothing is exempt here: no findings
+        # to suppress and no surface facts. ``scan --baseline`` diffs the
+        # current surface against a baseline's ``tool_surface_facts`` and
+        # ``action_surface_facts``, so a findings-free baseline with
+        # surface facts still decides what a scan reports as changed, and
+        # without a row of its own nothing vouches for those facts.
+        if (
+            not baseline.findings
+            and baseline.tool_surface_facts is None
+            and baseline.action_surface_facts is None
+        ):
             return []
+        recorded = sorted({recorded_baseline_name(entry.baseline_path) for entry in entries})
         return [
             BaselineIntegrityIssue(
                 kind="missing_audit_log",
                 default_severity="critical",
-                title="Audit log exists but is empty",
+                title=(
+                    f"Audit log has no entry for {baseline_path.name}; its "
+                    f"entries record {', '.join(recorded)}. Re-run "
+                    f"`agents-shipgate baseline save` for {baseline_path.name} "
+                    "to record it"
+                ),
                 evidence={
                     "baseline_path": str(baseline_path),
                     "audit_log_path": str(log_path),
                     "entry_count": len(baseline.findings),
+                    "recorded_baselines": recorded,
                     "kind": "missing_audit_log",
                 },
             )
@@ -722,6 +777,7 @@ def _verify_audit_log_alignment(
                     "computed_hash": on_disk_hash,
                     "latest_audit_run_id": latest.run_id,
                     "latest_audit_timestamp": latest.timestamp,
+                    "latest_audit_baseline_path": latest.baseline_path,
                     "kind": "hash_mismatch",
                 },
             )
@@ -821,25 +877,32 @@ def _verify_entry_expiry(baseline: BaselineFile, today: date) -> list[BaselineIn
 def _verify_deprecated_check_ids(
     baseline: BaselineFile,
 ) -> list[BaselineIntegrityIssue]:
-    """Entries whose ``check_id`` is a deprecated alias.
+    """Entries whose ``check_id`` is a retired check.
 
-    Aliases live in :data:`LEGACY_CHECK_ID_ALIASES`. They still match
-    findings at scan time (via :func:`expands_to_check_id`), but new
-    baselines should refer to the canonical IDs so reviewers see the
-    real check.
+    A legacy alias in :data:`LEGACY_CHECK_ID_ALIASES` still matches findings
+    at scan time (via :func:`expands_to_check_id`), and a catalog entry marked
+    ``lifecycle: deprecated`` emits no new findings (#1047). Either way new
+    baselines should refer to the canonical IDs so reviewers see the real
+    check, or drop the entry when nothing replaces it.
     """
     issues: list[BaselineIntegrityIssue] = []
+    retired = retired_check_ids()
     for entry in baseline.findings:
-        if entry.check_id not in LEGACY_CHECK_ID_ALIASES:
+        if entry.check_id not in retired:
             continue
-        replacements = sorted(LEGACY_CHECK_ID_ALIASES[entry.check_id])
+        replacements = sorted(retired[entry.check_id])
+        advice = (
+            f"use one of {replacements!r}"
+            if replacements
+            else "nothing replaces it and it emits no findings, so remove the entry"
+        )
         issues.append(
             BaselineIntegrityIssue(
                 kind="deprecated_check_id",
                 default_severity="low",
                 title=(
                     f"Baseline entry uses deprecated check_id "
-                    f"{entry.check_id!r}; use one of {replacements!r}."
+                    f"{entry.check_id!r}; {advice}."
                 ),
                 evidence={
                     "fingerprint": entry.fingerprint,

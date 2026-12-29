@@ -2,17 +2,25 @@ from __future__ import annotations
 
 import json
 import logging
+import sys
 from pathlib import Path
 
 import typer
 
 from agents_shipgate.cli._artifact_lifecycle import ArtifactLifecycleError
 from agents_shipgate.cli._helpers import (
-    _diagnose_config_error,
+    _config_error_details,
+    _config_error_message,
+    _config_error_next_actions,
+    _echo_internal_error,
     _echo_next_action_hint,
     _parse_fail_on,
 )
-from agents_shipgate.cli.agent_mode import emit_agent_mode_error, is_agent_mode
+from agents_shipgate.cli.agent_mode import (
+    emit_agent_mode_error,
+    is_agent_mode,
+    mark_cli_routing_reported,
+)
 from agents_shipgate.cli.current_workspace import (
     OutputDirectoryHoldsRepositoryContent,
     caller_path_spelling,
@@ -20,7 +28,7 @@ from agents_shipgate.cli.current_workspace import (
     output_directory_remedy,
     relative_output_notice,
 )
-from agents_shipgate.cli.diagnostics import input_parse_recovery, top_next_actions
+from agents_shipgate.cli.diagnostics import input_parse_recovery
 from agents_shipgate.cli.discovery.gitignore_block import REPORTS_DIR_NAME
 from agents_shipgate.cli.workspace_guard import require_workspace
 from agents_shipgate.core.agent_control_envelope import (
@@ -39,7 +47,12 @@ from agents_shipgate.core.disclaimers import (
     DETERMINISM_BOUNDARY_REFERENCE,
     STATIC_VERDICT_DISCLAIMER,
 )
-from agents_shipgate.core.errors import AgentsShipgateError, ConfigError, InputParseError
+from agents_shipgate.core.errors import (
+    AgentsShipgateError,
+    ConfigError,
+    InputParseError,
+    format_error_message,
+)
 from agents_shipgate.core.logging import configure_logging
 from agents_shipgate.report.summary_text import primary_evidence_remediation_text
 from agents_shipgate.schemas.agent_control_envelope import (
@@ -347,9 +360,11 @@ def verify(
                 pr_comment_style=parsed_pr_comment_style,
                 verbose=verbose,
                 auto_base=base is None and not no_base,
+                progress=_terminal_progress if stdout_format == "text" else None,
             )
     except ConfigError as exc:
-        typer.echo(f"Config error: {exc}", err=True)
+        message = _config_error_message(exc)
+        typer.echo(f"Config error: {message}", err=True)
         if isinstance(exc, OutputDirectoryHoldsRepositoryContent):
             # Nothing about the manifest is wrong, so the manifest diagnostics
             # would route this to an edit that cannot clear it (#804). The way
@@ -391,20 +406,20 @@ def verify(
                 )
             ]
         else:
-            diagnostics = _diagnose_config_error(
+            flattened = _config_error_next_actions(
                 config=str(config or Path("shipgate.yaml")),
                 workspace=workspace,
                 exc=exc,
                 plugins_enabled=False if no_plugins else None,
             )
-            flattened = top_next_actions(diagnostics)
         _echo_next_action_hint(flattened)
         emit_agent_mode_error(
             "config_error",
-            message=str(exc),
+            message=message,
             exit_code=2,
             next_action=flattened[0].to_legacy_string(),
             next_actions=[a.model_dump(mode="json") for a in flattened],
+            details=_config_error_details(exc),
         )
         raise typer.Exit(2) from exc
     except InputParseError as exc:
@@ -491,10 +506,10 @@ def verify(
     except Exception as exc:  # noqa: BLE001 - CLI boundary.
         if verbose:
             logger.exception("unhandled exception")
-        typer.echo(f"Internal error: {exc}", err=True)
+        detail = _echo_internal_error(exc)
         emit_agent_mode_error(
             "internal_error",
-            message=str(exc),
+            message=detail,
             exit_code=4,
             next_action=(
                 "Re-run with --verbose for a stack trace, then file an issue if "
@@ -521,19 +536,20 @@ def verify(
     except Exception as exc:  # noqa: BLE001 - CLI boundary.
         if verbose:
             logger.exception("control projection failed")
-        typer.echo(f"Internal error: {exc}", err=True)
+        detail = _echo_internal_error(exc)
         guidance = (
             "Re-run with --verbose for a stack trace, then file an issue. Until "
             "this run reports a control state, treat it as authorizing nothing."
         )
         emit_agent_mode_error(
             "internal_error",
-            message=str(exc),
+            message=detail,
             exit_code=4,
             next_action=guidance,
             next_actions=[NextAction(kind="review", why=guidance).model_dump(mode="json")],
         )
         raise typer.Exit(4) from exc
+    mark_cli_routing_reported()
     raise typer.Exit(exit_code)
 
 
@@ -730,6 +746,11 @@ def _warn_if_reports_staged(workspace: Path, out: Path | None) -> None:
     )
 
 
+def _terminal_progress(message: str) -> None:
+    if sys.stderr.isatty():
+        typer.echo(message, err=True)
+
+
 def _resolve_verify_format(value: str | None, *, json_output: bool, preview: bool) -> str:
     """Resolve the stdout format from flags and the agent-mode environment.
 
@@ -826,7 +847,9 @@ def _verify_envelope(
     try:
         current = VerifierArtifact.model_validate_json(captured)
     except ValueError as exc:
-        return denied(f"The bound verifier artifact could not be read: {exc}")
+        return denied(
+            format_error_message(exc, label="The bound verifier artifact could not be read")
+        )
     if (
         (current.request_id, current.decision_id) != (verifier.request_id, verifier.decision_id)
         or current.host_comparison != verifier.host_comparison

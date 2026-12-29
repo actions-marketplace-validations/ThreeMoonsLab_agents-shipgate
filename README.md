@@ -30,20 +30,36 @@ production-like permissions.
 
 ## Application agent PRs without setup
 
-The source build can compare OpenAI Agents SDK and Google ADK tool bindings
-without a manifest or baseline:
+Install the CLI to compare OpenAI Agents SDK and Google ADK tool bindings
+across committed refs without a manifest or baseline.
 
 ```bash
 agents-shipgate diff --application --workspace /path/to/repo --base BASE_SHA --head HEAD_SHA
 ```
 
-It shows source-observed changes per agent, including before/after signatures
-and source locations, in the package that holds the changed code's agents unless
-`--scope` names one. See [application comparison](docs/application-comparison.md)
-for scoped applications, moves, exact refs and coverage limits. Version availability
-is recorded in the [CHANGELOG entry](CHANGELOG.md#application-comparison-without-prior-setup):
-it is new in 1.2.0, the newest published release, so an older install needs
-`pipx upgrade agents-shipgate` first.
+The advisory output shows observed changes and marked candidates, with tool
+signatures and source locations. It provides no release verdict or merge
+permission. The [application quickstart](docs/quickstart.md#review-an-application-agent-pr)
+replays a real PR on the published 1.3.0 wheel. Use
+`pipx upgrade agents-shipgate` if your installation predates 1.2.0.
+
+<!-- application-observed-row-example:start -->
+A change it read on both sides is stated even when it could not prove that the
+rest of the program leaves it so: what it could not prove is a caveat, said once
+with its file and line, and the answer stays `partial`. On [Tiendat2703/MIS_TALENT#6](https://github.com/Tiendat2703/MIS_TALENT/pull/6),
+which adds a preflight agent, this source tree prints these lines, among others (its `Review:` questions are left out here; **not yet released**: the published `1.3.0` withholds both rows as `not_established` candidates):
+
+```text
+Findings: 1 changed agent, 2 rows (2 added; 2 of them stated with caveats); effect evidence 2 write (provisional: unknown effect).
+Finance_Agent_Preflight [partial]: +load_and_validate, +missing_data (reach: none established; not read beyond app/tools/FinanceAgent/tools.py:39; 1 caveat below)
+  +load_and_validate: no outbound call or library effect established; first unread: app/tools/FinanceAgent/tools.py:39 calls asyncio.to_thread, which is not read (and 80 more)
+  +missing_data: no outbound call or library effect established; first unread: app/tools/FinanceAgent/tools.py:39 calls asyncio.to_thread, which is not read (and 101 more)
+Caveats: 2 rows state their change as read. No file read was seen to change the lists; the rest of the program, and code outside those files, was not proven to leave them so (1 cause).
+  - the constructor identity is not established: the constructor caller census is not established: 'run_finance_preflight_agent' (app/Agent/financeAgent.py:139)'s module is used through computed access or as a value at app/api.py:32; 'run_finance_preflight_agent' (app/Agent/financeAgent.py:139)'s retained namespace is used through computed access or as a value at app/api.py:32 [2 rows, head]
+```
+
+A row whose list or tool was not read is still withheld as `not_established`.
+<!-- application-observed-row-example:end -->
 
 ## What did this PR change?
 
@@ -66,12 +82,13 @@ entry per changed grant or replaced rule. If the PR targets another branch, pass
 drops a denial and adds an MCP server:
 
 The example below is from this source tree, run in a clone, and is
-**not yet released**: the published `1.2.0` prints the same comparison, but its
-note on the added MCP server reads `launch source is mutable`. This tree states
-the declaration fact and the launch it leaves open apart (#933).
+**not yet released**: the published `1.3.0` prints the same comparison, but
+rates the removed `deny: Bash(rm -rf:*)` row `low`, the rating it gives every
+deny and ask grant. This tree rates a row that lifts a deny or ask rule by what
+the rule restricted, never below `medium` (#1036).
 
 ```text
-Agent capability diff  origin/main (5d1b9e23) -> working tree
+Agent capability diff  origin/main (3db015cd) -> working tree
 
 ⚠ high    added    claude-code .mcp.json
                   billing (command name npx; env keys BILLING_TOKEN)
@@ -81,7 +98,7 @@ Agent capability diff  origin/main (5d1b9e23) -> working tree
                   allow: Bash(npm test:*) → allow: Bash(npm *)
                   the new rule matches everything the old rule matched; runs without a prompt
 
-⚠ low     removed  claude-code .claude/settings.json
+⚠ medium  removed  claude-code .claude/settings.json
                   deny: Bash(rm -rf:*) → gone
                   removes a denial the agent was subject to
 
@@ -94,8 +111,8 @@ What this run established:
   .mcp.json (claude-code): compared; 1 row
 
 Review question: Does the team intend these 3 declared capability changes (from 4 rows)?
-Compared: base 5d1b9e23 → working tree at HEAD 58d2ac0c, agents-shipgate 1.2.0.
-Reproduce in that working tree: agents-shipgate diff --base 5d1b9e236525699910f4d93e334d2f4425927062
+Compared: base 3db015cd → working tree at HEAD 39a8a7b1, agents-shipgate 1.3.0.
+Reproduce in that working tree: agents-shipgate diff --base 3db015cd96dea7244dedd56309174e2998f5090d
 Permission review guidance:
 Conditional review choices only; current control permissions still apply. A PR note grants no authority.
 - Change 2: .claude/settings.json
@@ -187,8 +204,15 @@ one read-only tool to two, and the new one carries a wildcard Stripe scope:
 +    "auth": { "type": "oauth2", "scopes": ["stripe:*"] } }
 ```
 
-The manifest still declares one scope, `support:kb:read`, and no approval
-policy. The diff looks fine to a human skimming it. Run the committed sample:
+The diff looks fine to a human skimming it. The sample's base manifest was
+written ahead of it: `permissions.scopes` grants only `support:kb:read` and there
+is no approval policy, but `agent_bindings` already binds
+`stripe.create_refund` to the agent, and `action_surface` already declares it
+`destructive`, tagged `financial_action`, with the `stripe:*` scope — a
+reviewed declaration that stays dormant until the export adds the tool. That
+binding is what lets the gate name blockers. Without it, the same diff returns
+`insufficient_evidence` and asks a human to declare the tool's binding in
+`shipgate.yaml#agent_bindings`. Run the committed sample:
 
 ```bash
 uvx agents-shipgate fixture run ai_generated_refund_pr
@@ -241,17 +265,17 @@ projection of it. Five-minute version:
 Host configuration alone needs none of this: [What did this PR
 change?](#what-did-this-pr-change) is the whole route. [Route
 H](docs/quickstart.md#route-h--no-manifest) adds a snapshot audit and an
-optional committed baseline for jobs that want them, and `v1.2.0`'s discovery
+optional committed baseline for jobs that want them, and `v1.3.0`'s discovery
 routes host-only repositories there through `host_boundary_candidates`.
 Filename detection never establishes verified permissions.
 
 ## What your PR sees
 
 The same run writes `pr-comment.md`, the comment the GitHub Action posts.
-This abridged excerpt is from the published `v1.2.0` release. The current
-source tree reports what a change added or changed but withholds what it
-removed or narrowed when agent binding coverage is incomplete, and names that
-limit; that coverage gap does not change the four blocking findings.
+This abridged excerpt is from the published `v1.3.0` release. It reports what
+a change added or changed but withholds what it removed or narrowed when agent
+binding coverage is incomplete, and names that limit; that coverage gap does
+not change the four blocking findings.
 
 Abridged from the released artifact:
 
@@ -262,7 +286,7 @@ Abridged from the released artifact:
 - Merge verdict: `blocked`
 - Can merge without human: `false`
 - Release gate: `blocked`
-- Capability delta (analysed surface): 2 subjects across 6 changes (+1 added, 2 modified, -0 removed)
+- Capability delta (analysed surface): 2 subjects across 6 changes (+1 added, 2 modified, -0 removed); newly outside the analysed surface: unknown (comparison unavailable)
 - Top capability changes by subject:
   - `stripe.create_refund`: added action — blocks release; added tool — blocks
     release; broadened action destructive — high-risk effect destructive added;
@@ -291,7 +315,7 @@ declared and statically discoverable surface says. See
 [Limitations](#limitations) and [ROADMAP.md](ROADMAP.md).
 
 > [!IMPORTANT]
-> **Status: `v1.2.0`, advisory.** The published release makes no qualification
+> **Status: `v1.3.0`, advisory.** The published release makes no qualification
 > claim. Its defaults are advisory, and blocking CI is a policy you opt into
 > explicitly. The decision engine is deterministic; the accuracy evidence is
 > small-n and incomplete, and the parts below their bars are stated here rather
@@ -302,11 +326,12 @@ declared and statically discoverable surface says. See
 > in [ROADMAP.md](ROADMAP.md#publication-and-evidence) rather than relabeled as
 > passes. The real-history numbers that follow are older, measured on
 > 2026-07-08 on the released `v0.15.0` engine and not re-run since: on
-> the **19 unique labeled engine-engaged PRs** mined from **8 distinct** real
-> agent repos, the gate **never auto-passed an unsafe
-> change** (`must_block_caught` / `needs_human_caught` = 1.0). **But it routes
-> to review, it does not block:** real-history `blocked_recall` is still
-> **0.0** — both `must_block` PRs return `human_review_required` /
+> the **19 unique labeled engine-engaged PRs** mined from **5 distinct** real
+> agent repos (of the 8 the mining runs covered), the gate **never
+> auto-passed an unsafe change** (`must_block_caught` /
+> `needs_human_caught` = 1.0). **But it routes to review, it does not
+> block:** real-history `blocked_recall` is still **0.0** — both
+> `must_block` PRs return `human_review_required` /
 > `review_required`. That release also escalated 4 of 14 safe PRs to review
 > (`benign_escalation_rate` 0.286, largely a cold-start whole-repo-surface
 > artifact on large repos). Reliable blocked-recall and zero benign escalation
@@ -328,7 +353,7 @@ no-op over one. Alternatives — `pip`, `uv`, and zero-install `uvx` — are in
 **not** need Python 3.12; the CLI installs separately.
 
 **Two lines, two promises.** The advisory line publishes rows a reviewer
-reads, and no authority to block anything by default; `v1.2.0` is an advisory
+reads, and no authority to block anything by default; `v1.3.0` is an advisory
 release. The gate line publishes blocking verdicts and keeps every
 qualification bar. Each `v*` version is declared on exactly one line in
 [`.github/release-channels.json`](.github/release-channels.json). Neither line
@@ -339,16 +364,16 @@ two months out of reach.
 
 | Line | Carries | Install | Promises | Cadence |
 | --- | --- | --- | --- | --- |
-| **Advisory** | `diff`, `check`, `audit --host`, drift, advisory PR comments | `pipx install agents-shipgate` (`v1.2.0`), or an unqualified preview pre-release | plain-language capability rows; **no blocking authority** unless you configure a blocking policy | 14 days |
-| **Qualified gate** | blocking verdicts backed by qualification evidence, receipts, attestations | a `v*` release declared on the qualified line; `v1.2.0` is not one | every bar in [`release-evidence-policy-decision.md`](docs/release-evidence-policy-decision.md) | on evidence only |
+| **Advisory** | `diff`, `check`, `audit --host`, drift, advisory PR comments | `pipx install agents-shipgate` (`v1.3.0`), or an unqualified preview pre-release | plain-language capability rows; **no blocking authority** unless you configure a blocking policy | 14 days |
+| **Qualified gate** | blocking verdicts backed by qualification evidence, receipts, attestations | a `v*` release declared on the qualified line; `v1.3.0` is not one | every bar in [`release-evidence-policy-decision.md`](docs/release-evidence-policy-decision.md) | on evidence only |
 
 **Read [which build you get](docs/quickstart.md#which-build-you-get) before you
-start.** The newest published release is `v1.2.0`, which implements runtime
-contract `41` — the agent control envelope, `current-control.json` and
+start.** The newest published release is `v1.3.0`, which implements runtime
+contract `42` — the agent control envelope, `current-control.json` and
 `--format agent-boundary-json` included — and is what `pipx install
 agents-shipgate` installs. It ships on the advisory channel and makes no
-qualification claim. The quickstart says what an older `v1.1.0`, `v1.0.0` or
-`v0.15.0` install lacks, and what the unqualified preview does and does not
+qualification claim. The quickstart says what an older `v1.2.0`, `v1.1.0`,
+`v1.0.0` or `v0.15.0` install lacks, and what the unqualified preview does and does not
 come with.
 
 ## Where to go next
@@ -365,7 +390,7 @@ Not sure it applies at all? The stdlib-only detector answers in one fetch, with
 no install:
 
 ```bash
-curl -sSL https://raw.githubusercontent.com/ThreeMoonsLab/agents-shipgate/main/tools/shipgate-detect.py \
+curl -sSL https://raw.githubusercontent.com/ThreeMoonsLab/agents-shipgate/v1.3.0/tools/shipgate-detect.py \
   | python3 - --workspace . --json
 ```
 
@@ -451,20 +476,29 @@ order, and what each artifact carries, is in
 Run `agents-shipgate contract --json` before relying on hard-coded schema or
 gating assumptions; the permission-scoped agent-control model requires
 `minimum_control_contract_version: "21"`. Every command has a `--json` form.
-Errors emit a structured `next_action` line on stderr when agent mode is active
-— set `AGENTS_SHIPGATE_AGENT_MODE=1`, or rely on auto-detection inside a coding
-agent harness (Claude Code exports `CLAUDECODE=1`, Cursor `CURSOR_TRACE_ID`).
-`AGENTS_SHIPGATE_AGENT_MODE=0` forces it off.
+When agent mode is active, every error exit the CLI handles (`2` to `5`),
+usage errors included, emits one structured `next_action` line on stderr — set
+`AGENTS_SHIPGATE_AGENT_MODE=1`, or rely on auto-detection inside a coding agent
+harness (Claude Code exports `CLAUDECODE=1`, Cursor `CURSOR_TRACE_ID`).
+`AGENTS_SHIPGATE_AGENT_MODE=0` forces it off. `verify` reports most failures
+in the `verifier.json` it prints instead; see
+[`AGENTS.md` § Agent mode](AGENTS.md#agent-mode) for that and the other
+exceptions. Agents Shipgate 1.3.0 and earlier print prose only on some paths;
+when no JSON line appears, act on the message and the exit code.
 
 ## Exit codes
 
 | Code | Meaning |
 |---|---|
-| `0` | Pass (advisory mode or strict-no-blockers) |
-| `2` | Manifest config error |
-| `3` | Input parse error (file missing, malformed, path traversal blocked) |
+| `0` | Success; the gate did not fail (with no `fail_on` in effect, advisory mode exits `0` on every decision, `blocked` included) |
+| `2` | Configuration or usage error (manifest missing or invalid, an option or argument rejected) |
+| `3` | Input parse error (file missing, malformed, path traversal blocked, file too large) |
 | `4` | Other Agents Shipgate error |
-| `20` | Strict-mode gate failure |
+| `5` | A requested write was refused and nothing was written (`apply-patches` only) |
+| `6` | Baseline integrity failure: `baseline verify --strict` reported `SHIP-BASELINE-INTEGRITY-MISMATCH` (the baseline is not backed by its audit log); no other command exits `6` |
+| `20` | Gate failure: a blocker or finding matched `fail_on` (either mode), or strict mode saw a `blocked` or `insufficient_evidence` decision, a semantic, binding or policy evidence gap, or a `blocks_release` finding; elsewhere, `skill lint`/`security`/`review` on a `fail_on` match, `fixture verify` or `fixture run` on a fixture that differs from its golden or recorded expectation, `org status` on a governance violation, and an opt-in gate flag such as `audit --host --drift --fail-on-drift` that found a violation |
+
+Any other code is outside the contract. Exit `1` means the run ended on an uncaught internal error (a traceback, which is a bug to report) or was interrupted. The full rule for each code: [STABILITY.md § Exit codes](STABILITY.md#exit-codes).
 
 Exit zero is not merge permission. Read the verdict.
 
@@ -485,8 +519,8 @@ Agents Shipgate is a static, manifest-first scanner. It is intentionally narrow:
 See [Trust model](docs/trust-model.md) and [Security policy](SECURITY.md) for
 the default local-only guarantees and the disclosure process.
 
-For support channels, the proposed 1.x maintenance policy and the release duties
-still requiring owner confirmation, see [Maintenance and support](MAINTAINERS.md).
+For support channels, the 1.x support policy and the release duties still
+requiring owner confirmation, see [Maintenance and support](MAINTAINERS.md).
 
 ## Pricing and open-source stance
 

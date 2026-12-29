@@ -19,6 +19,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from rich.text import Text
 from typer.testing import CliRunner
 
 from agents_shipgate.cli.main import app
@@ -89,6 +90,99 @@ def _rows(repo: Path) -> list[dict]:
     result = _diff(repo, "--json")
     assert result.exit_code == 0, result.output
     return json.loads(result.output)["rows"]
+
+
+def test_explicit_host_head_avoids_an_oversized_working_tree(repo: Path, monkeypatch) -> None:
+    from agents_shipgate.core import host_grants
+
+    _widen(repo)
+    unrelated = repo / "specification" / "examples"
+    unrelated.mkdir(parents=True)
+    for index in range(80):
+        (unrelated / f"sample-{index}.json").write_text("{}")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "many unrelated paths")
+    monkeypatch.setattr(host_grants, "MAX_HOST_REPOSITORY_ENTRIES", 24)
+
+    worktree = _diff(repo, "--base", "main")
+    assert worktree.exit_code == 0, worktree.output
+    assert "head_inventory_incomplete" in worktree.output
+    assert "Use --head HEAD" in worktree.output
+
+    # The live file now declares none of the committed Claude Code additions.
+    (repo / ".claude" / "settings.json").write_text(BASE_SETTINGS)
+    result = _diff(repo, "--base", "main", "--head", "HEAD", "--json")
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.stdout)
+    assert payload["comparison_status"] == "comparable"
+    assert payload["head_ref"] == "HEAD"
+    assert "Bash(*)" in {row["after"] for row in payload["rows"]}
+    command = (
+        f"agents-shipgate diff --base {payload['base_commit']} --head {payload['head_commit']}"
+    )
+    assert payload["review"]["reproduce_command"] == command
+    assert f"Reproduce: {command}" in _diff(repo, "--base", "main", "--head", "HEAD").output
+
+
+def test_host_diff_uses_the_merge_base_of_the_selected_head(repo: Path) -> None:
+    _widen(repo)
+    _git(repo, "checkout", "-q", "main")
+    (repo / "README.md").write_text("main only")
+    _git(repo, "add", "README.md")
+    _git(repo, "commit", "-qm", "main independently advanced")
+    result = _diff(repo, "--base", "main", "--head", "feat/widen", "--json")
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.stdout)
+    base = subprocess.check_output(
+        ["git", "merge-base", "main", "feat/widen"], cwd=repo, text=True,
+    ).strip()
+    head = subprocess.check_output(
+        ["git", "rev-parse", "feat/widen"], cwd=repo, text=True,
+    ).strip()
+    assert (payload["base_commit"], payload["head_commit"]) == (base, head)
+    assert payload["rows"]
+    assert (repo / ".claude" / "settings.json").read_text() == BASE_SETTINGS
+
+
+def test_host_diff_refuses_an_unavailable_explicit_head(repo: Path) -> None:
+    result = _diff(repo, "--head", "missing-head", "--json")
+    assert result.exit_code == 2, result.output
+    assert "missing-head" in result.stderr
+
+
+@pytest.mark.parametrize("invalid_ref", ["bad\nref", "bad\rref", "bad\x00ref"])
+def test_host_diff_reports_an_invalid_explicit_head_as_a_parameter_error(
+    repo: Path, invalid_ref: str,
+) -> None:
+    result = _diff(repo, "--head", invalid_ref, "--json")
+
+    assert result.exit_code == 2, result.output
+    diagnostic = Text.from_ansi(result.stderr).plain
+    assert "--head" in diagnostic
+    assert "delimiters" in diagnostic
+
+
+def test_host_diff_keeps_the_selected_base_tip_if_the_ref_moves(repo: Path, monkeypatch) -> None:
+    from agents_shipgate.cli.verify import git as verify_git
+
+    base = verify_git.commit_sha(repo, "main")
+    _widen(repo)
+    _git(repo, "branch", "review-base", "main")
+    real_commit_sha = verify_git.commit_sha
+
+    def commit_sha(workspace: Path, ref: str) -> str | None:
+        pinned = real_commit_sha(workspace, ref)
+        if ref == "review-base":
+            _git(repo, "update-ref", "refs/heads/review-base", "HEAD")
+        return pinned
+
+    monkeypatch.setattr(verify_git, "commit_sha", commit_sha)
+    result = _diff(repo, "--base", "review-base", "--head", "feat/widen", "--json")
+
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.stdout)
+    assert payload["base_commit"] == base
+    assert payload["rows"]
 
 
 # --- the reviewer's question -----------------------------------------------
@@ -409,7 +503,111 @@ def test_removing_a_restriction_preserves_the_engine_expansion(disposition: str)
     assert "removes a" in rows[0].why
 
 
-def test_hook_expansion_is_bound_by_host_and_source() -> None:
+@pytest.mark.parametrize(
+    ("disposition", "rule", "severity"),
+    [
+        # What the rule restricted, rated as an allow rule of the same text is.
+        ("deny", "Bash(*)", "critical"),
+        ("ask", "Bash", "critical"),
+        ("deny", "WebFetch", "high"),
+        ("deny", "Edit(src/**)", "medium"),
+        ("ask", "Bash(git push *)", "medium"),
+        # A denial someone wrote is never filed with the routine reads `low` rates.
+        ("deny", "Read(./.env)", "medium"),
+        ("deny", "Read", "medium"),
+    ],
+)
+def test_a_lifted_restriction_rates_by_what_it_restricted(
+    disposition: str, rule: str, severity: str
+) -> None:
+    """#1036: every deny or ask grant is `low`, so the row reads the rule instead."""
+
+    from agents_shipgate.core.host_grants import host_grant_expansion_signals
+
+    changes = [{"baseline": {"host": "claude-code", "source": ".claude/settings.json",
+                "kind": "permission_rule", "disposition": disposition,
+                "rule": rule, "risk": "low"}, "current": None}]
+    [row] = capability_diff_rows({"changes": changes, "expansion_signals": host_grant_expansion_signals(changes)})
+
+    assert (row.direction, row.expands, row.severity) == ("removed", True, severity)
+
+
+def test_a_restriction_that_lifts_nothing_keeps_its_own_rating() -> None:
+    """An added denial, and the removal of one Claude Code never consulted, stay `low`."""
+
+    from agents_shipgate.core.host_grants import host_grant_expansion_signals
+
+    grant = {"host": "claude-code", "source": ".claude/settings.json",
+             "kind": "permission_rule", "disposition": "deny", "risk": "low"}
+    changes = [
+        {"baseline": None, "current": {**grant, "rule": "Bash(*)"}},
+        {"baseline": {**grant, "rule": "Write(.env)"}, "current": None},
+    ]
+    rows = capability_diff_rows({"changes": changes, "expansion_signals": host_grant_expansion_signals(changes)})
+
+    assert sorted((row.direction, row.expands, row.severity) for row in rows) == [
+        ("added", False, "low"),
+        ("removed", False, "low"),
+    ]
+
+
+def test_a_carve_out_that_lifts_part_of_a_denial_rates_by_what_it_excepts() -> None:
+    from agents_shipgate.core.host_grants import host_grant_expansion_signals
+
+    grant = {"host": "claude-code", "source": ".claude/settings.json",
+             "kind": "permission_rule", "disposition": "deny", "risk": "low"}
+    kept = {**grant, "rule": "Edit(src/**)"}
+    carve_out = {**grant, "rule": "Edit(!**)", "carves_from": ["Edit(src/**)"]}
+    changes = [{"baseline": None, "current": carve_out}]
+    signals = host_grant_expansion_signals(changes, current_grants=[kept, carve_out])
+    [row] = capability_diff_rows(
+        {"changes": changes, "expansion_signals": signals}, current_grants=[kept, carve_out]
+    )
+
+    # It excepts every path from `Edit(src/**)`: rated as `Edit(**)` is.
+    assert (row.direction, row.expands, row.severity) == ("added", True, "high")
+
+
+def _settings_repository(tmp_path: Path, base: dict, head: dict) -> Path:
+    workspace = tmp_path / "dirs"
+    (workspace / ".claude").mkdir(parents=True)
+    (workspace / ".claude" / "settings.json").write_text(json.dumps(base), encoding="utf-8")
+    _git(workspace, "init", "-q", "-b", "main")
+    _git(workspace, "config", "user.email", "test@example.invalid")
+    _git(workspace, "config", "user.name", "Test")
+    _git(workspace, "add", "-A")
+    _git(workspace, "commit", "-qm", "base")
+    _git(workspace, "checkout", "-q", "-b", "change")
+    (workspace / ".claude" / "settings.json").write_text(json.dumps(head), encoding="utf-8")
+    _git(workspace, "commit", "-qam", "head")
+    return workspace
+
+
+@pytest.mark.parametrize("direction", ["added", "removed"])
+def test_an_additional_directory_row_names_the_directory(tmp_path: Path, direction: str) -> None:
+    """#1036: three directories used to render as three `additional_path` rows."""
+
+    with_dirs = {"permissions": {"additionalDirectories": ["../shared", "docs/../vendor", "~/notes"]}}
+    without = {"permissions": {}}
+    base, head = (without, with_dirs) if direction == "added" else (with_dirs, without)
+    repo = _settings_repository(tmp_path, base, head)
+
+    rows = [row for row in _rows(repo) if row["subject"] == "claude-code .claude/settings.json"]
+    cells = sorted(row["after" if direction == "added" else "before"] for row in rows)
+    assert cells == ["../shared", "vendor", "~/notes"]
+    assert {row["direction"] for row in rows} == {direction}
+    assert "additional_path" not in json.dumps(rows)
+    assert {row["why"] for row in rows} == {
+        "makes this directory a working directory: the agent reads files in it without a "
+        "prompt, and edits them as it edits the project's"
+        if direction == "added"
+        else "this directory is no longer a working directory of the agent"
+    }
+    text = _diff(repo).output
+    assert "additional_path" not in text
+    for cell in cells:
+        assert cell in text
+
     from agents_shipgate.core.host_grants import host_grant_expansion_signals
 
     changes = [{"baseline": None, "current": {"host": "claude-code", "source": ".claude/settings.json",

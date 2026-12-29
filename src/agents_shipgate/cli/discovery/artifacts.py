@@ -20,6 +20,8 @@ from agents_shipgate.core.control_packs import (
     manifest_control_pack_block,
 )
 from agents_shipgate.core.errors import DiscoveryError
+from agents_shipgate.core.git_env import hardened_git_env
+from agents_shipgate.core.paths import display_path as _display_path
 
 OPENAPI_PATTERNS = (
     "*openapi*.yaml",
@@ -90,7 +92,20 @@ N8N_EVAL_SET_PATTERNS = (
     "n8n/evaluations/*.json",
     "n8n/evaluations/**/*.json",
 )
+#: Fixture corpora: test data, never the application's code.
+FIXTURE_DIRS = frozenset({
+    "fixtures",
+    "_fixtures",
+    "__fixtures__",
+    "golden",
+    "goldens",
+    "test-fixtures",
+    "test_fixtures",
+    "test_data",
+    "testdata",
+})
 SKIP_DIRS = {
+    *FIXTURE_DIRS,
     ".agents-private",
     ".cache",
     ".claude",
@@ -112,17 +127,8 @@ SKIP_DIRS = {
     "build",
     "dist",
     "env",
-    "fixtures",
-    "_fixtures",
-    "__fixtures__",
-    "golden",
-    "goldens",
     "node_modules",
     "target",
-    "test-fixtures",
-    "test_fixtures",
-    "test_data",
-    "testdata",
     "venv",
 }
 SKIP_DIR_PREFIXES = (".venv",)
@@ -177,7 +183,7 @@ def probe_suggested_source(workspace: Path, rel_path: str, source_type: str) -> 
     # Lazy imports: discovery stays loader-free for framework *scoring*
     # (see signals.py module docstring); the probe is the one deliberate
     # adapter touchpoint, used only on glob-matched candidate files.
-    from agents_shipgate.core.errors import InputParseError
+    from agents_shipgate.core.errors import InputParseError, format_exception_text
     from agents_shipgate.schemas.manifest import ToolSourceConfig
 
     if source_type == "mcp":
@@ -204,7 +210,10 @@ def probe_suggested_source(workspace: Path, rel_path: str, source_type: str) -> 
         return _probe_failure_reason(workspace, rel_path, source_type, str(exc))
     except Exception as exc:  # noqa: BLE001 - a loader bug must downgrade the
         # suggestion, not crash detect/init; scan would crash on it anyway.
-        return f"{type(exc).__name__}: {exc}"
+        # A ValidationError from building a tool is described by field (#1040).
+        return f"{type(exc).__name__}: " + format_exception_text(
+            exc, validation_label="a tool read from the file failed validation"
+        )
     return None
 
 
@@ -261,7 +270,7 @@ def discover_tool_sources(workspace: Path) -> list[dict[str, str]]:
         for path in _candidate_files_matching(workspace, (pattern,)):
             if path in seen or path in rejected:
                 continue
-            rel = _relative(path, workspace)
+            rel = _display_path(path, workspace, resolve=False)
             if probe_suggested_source(workspace, rel, "openapi") is not None:
                 rejected.add(path)
                 continue
@@ -273,7 +282,7 @@ def discover_tool_sources(workspace: Path) -> list[dict[str, str]]:
                 continue
             if path in seen:
                 continue
-            rel = _relative(path, workspace)
+            rel = _display_path(path, workspace, resolve=False)
             if probe_suggested_source(workspace, rel, "mcp") is not None:
                 continue
             seen.add(path)
@@ -282,7 +291,7 @@ def discover_tool_sources(workspace: Path) -> list[dict[str, str]]:
         for path in _candidate_files_matching(workspace, (pattern,)):
             if path in seen:
                 continue
-            rel = _relative(path, workspace)
+            rel = _display_path(path, workspace, resolve=False)
             if probe_suggested_source(workspace, rel, "conductor") is not None:
                 continue
             seen.add(path)
@@ -479,7 +488,7 @@ def _discover_n8n_workflows(workspace: Path) -> list[str]:
             continue
         seen.add(path)
         if _looks_like_n8n_workflow(path):
-            found.append(_relative(path, workspace))
+            found.append(_display_path(path, workspace, resolve=False))
     return sorted(found)
 
 
@@ -525,7 +534,7 @@ def _discover_patterns(
         if path in seen:
             continue
         seen.add(path)
-        found.append(_relative(path, workspace))
+        found.append(_display_path(path, workspace, resolve=False))
     return sorted(found)
 
 
@@ -570,23 +579,7 @@ def _candidate_files(workspace: Path) -> list[Path]:
 
 
 def _git_candidate_files(workspace: Path) -> list[Path] | None:
-    env = {
-        key: value for key, value in os.environ.items() if not key.startswith("GIT_")
-    }
-    env.update(
-        {
-            "GIT_ATTR_NOSYSTEM": "1",
-            "GIT_CONFIG_GLOBAL": os.devnull,
-            "GIT_CONFIG_NOSYSTEM": "1",
-            "GIT_CONFIG_SYSTEM": os.devnull,
-            "GIT_NO_LAZY_FETCH": "1",
-            "GIT_NO_REPLACE_OBJECTS": "1",
-            "GIT_OPTIONAL_LOCKS": "0",
-            "GIT_PAGER": "cat",
-            "GIT_PROTOCOL_FROM_USER": "0",
-            "GIT_TERMINAL_PROMPT": "0",
-        }
-    )
+    env = hardened_git_env()
     try:
         root_result = subprocess.run(
             [
@@ -729,7 +722,7 @@ def _walk_candidate_files(workspace: Path) -> list[Path]:
 
 
 def _matches_pattern(path: Path, workspace: Path, pattern: str) -> bool:
-    rel = _relative(path, workspace)
+    rel = _display_path(path, workspace, resolve=False)
     if fnmatch.fnmatch(rel, pattern):
         return True
     if "/" not in pattern:
@@ -737,8 +730,3 @@ def _matches_pattern(path: Path, workspace: Path, pattern: str) -> bool:
     return fnmatch.fnmatch(rel, f"*/{pattern}")
 
 
-def _relative(path: Path, base: Path) -> str:
-    try:
-        return path.relative_to(base).as_posix()
-    except ValueError:
-        return path.as_posix()

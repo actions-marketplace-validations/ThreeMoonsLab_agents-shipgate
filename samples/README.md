@@ -30,9 +30,9 @@ Three PR-shaped demos map public incident shapes to fresh verifier output:
 ./shipgate fixture run prompt_change_rides_release
 ```
 
-Those commands run from this checkout. The newest published release, `v1.2.0`,
-bundles all three, as `v1.1.0` and `v1.0.0` did, so
-`uvx agents-shipgate@1.2.0 fixture run <name>` runs them without one; the
+Those commands run from this checkout. The newest published release, `v1.3.0`,
+bundles all three, as `v1.2.0`, `v1.1.0` and `v1.0.0` did, so
+`uvx agents-shipgate@1.3.0 fixture run <name>` runs them without one; the
 older `v0.15.0` bundled only `agent_weakens_gate`.
 
 The second command is an explicit expected-fail for the unshipped
@@ -83,7 +83,7 @@ edit — as a byte-compared golden. They render the two halves of that file:
   order the questions are asked in. Read the diff before regenerating it: a
   change in block *order* is a change in which question this tool asks a human
   first. Its own [README](google_adk_cold_start_agent/README.md) documents the
-  [cold-report regeneration procedure](google_adk_cold_start_agent/README.md#regenerating-the-cold-report).
+  [cold-report regeneration procedure](google_adk_cold_start_agent/README.md#regenerating-the-goldens).
 - [`declaration_repair_agent`](declaration_repair_agent/expected/suggested-declarations.yaml)
   is the step after, and adds the one shape the cold start has no example of: a
   declaration challenged in the **effect** dimension, whose repair is a

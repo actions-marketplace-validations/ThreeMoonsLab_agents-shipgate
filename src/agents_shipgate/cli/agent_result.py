@@ -7,10 +7,12 @@ from dataclasses import replace
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from agents_shipgate.cli.current_workspace import generated_reports_exclusion
 from agents_shipgate.cli.verify.git import (
     BinaryCapabilityDiffError,
     carries_manifest_like_yaml,
     read_file_at_ref,
+    regular_file_at_ref,
     removes_a_yaml_file,
 )
 from agents_shipgate.cli.verify.host_comparison import enabled_plugin_hook_evidence
@@ -29,10 +31,11 @@ from agents_shipgate.core.boundary_diff import (
 )
 from agents_shipgate.core.boundary_registry import is_agent_boundary_path
 from agents_shipgate.core.codex_boundary import parse_unified_diff
-from agents_shipgate.core.errors import ConfigError, InputParseError
+from agents_shipgate.core.errors import AgentsShipgateError, ConfigError, InputParseError
 from agents_shipgate.core.trust_roots import (
     inspect_lexical_path_identity,
     is_configured_manifest,
+    manifest_policy_pack_paths,
     read_identity_bound_text,
     trust_root_class_for,
 )
@@ -143,7 +146,10 @@ def build_agent_boundary_result(
         try:
             comparison = (
                 compare_host_diff(workspace, diff_text)
-                if result.input_coverage == "complete"
+                # Every file the diff names was read. A detached diff's own
+                # coverage is `unknown`, because it may not be the whole
+                # change, and its rows describe only the files it names (#1154).
+                if assessment.diff_coverage == "complete"
                 else HostComparison(
                     comparison_status="incomparable",
                     incomparable_reasons=["diff_input_coverage_incomplete"],
@@ -350,6 +356,55 @@ def _assessment_for_diff(
         base_manifest_absent=base_manifest_absent,
         host_snapshot=host_snapshot,
         enabled_plugin_hooks=enabled_plugin_hooks,
+        manifest_policy_packs=_declared_policy_packs(
+            workspace=workspace,
+            config_path=config_path,
+            head_manifest=manifest,
+            # A provided diff names no commit, so only the tree it was given
+            # declares anything; the MCP tool never runs Git.
+            base=None if input_mode == "provided_diff" else base,
+        ),
+    )
+
+
+def _declared_policy_packs(
+    *,
+    workspace: Path,
+    config_path: Path,
+    head_manifest: AgentsShipgateManifest | None,
+    base: str | None,
+) -> tuple[str, ...]:
+    """The files the base or head manifest binds as policy packs (#1075).
+
+    ``verify`` judges a change against both: the base's declarations, so
+    dropping one and editing the pack in the same diff still reaches a human,
+    and the declarations of the manifest this run loads. Both resolve through
+    the one resolution ``verify`` uses. The base manifest is read as ``verify``
+    reads it, exactly as committed at ``base``; one that cannot be read or
+    validated declares nothing, there as here.
+    """
+
+    try:
+        config_relative = config_path.relative_to(workspace)
+    except ValueError:
+        return ()
+    manifests: list[AgentsShipgateManifest | None] = []
+    if base:
+        found = regular_file_at_ref(
+            workspace, base, config_relative, max_bytes=_MAX_MANIFEST_BYTES
+        )
+        if found.state == "present" and found.data is not None:
+            try:
+                manifests.append(
+                    load_manifest_text(
+                        found.data.decode("utf-8"), source=config_relative
+                    )
+                )
+            except (AgentsShipgateError, UnicodeDecodeError, ValueError):
+                pass
+    manifests.append(head_manifest)
+    return manifest_policy_pack_paths(
+        manifests, repository_root=workspace, config_relative=config_relative
     )
 
 
@@ -683,48 +738,6 @@ def _resolve_comparison(
     return requested, None, "", merge_base
 
 
-def _reports_exclusion(
-    workspace: Path,
-    *,
-    requested_workspace: Path,
-    comparison_ref: str,
-) -> Path | None:
-    """The reports directory ``verify`` leaves out, left out here too (#1023).
-
-    ``verify`` writes its default reports beneath the requested workspace and
-    excludes that directory from every working-tree read, so a check, verify,
-    check loop counted the reports it had just written as the developer's
-    change. The same directory is left out here, through the same
-    :func:`worktree_exclusion`, and only where
-    :func:`classify_output_directory` shows that it holds nothing but
-    uncommitted Shipgate artifacts. Anything else Git would report there is
-    content, and keeping it costs only a longer change set.
-    """
-
-    from agents_shipgate.cli.current_workspace import (
-        classify_output_directory,
-        default_reports_dir,
-        worktree_exclusion,
-    )
-    from agents_shipgate.cli.verify.git import commit_sha
-
-    try:
-        reports = default_reports_dir(requested_workspace)
-        if not os.path.lexists(reports):
-            return None
-        compared = commit_sha(workspace, comparison_ref)
-        if (
-            classify_output_directory(
-                workspace, reports, compared=[compared] if compared else []
-            )
-            is not None
-        ):
-            return None
-        return worktree_exclusion(workspace, reports)
-    except Exception:  # noqa: BLE001 - no exclusion can only surface more paths.
-        return None
-
-
 def git_boundary_change_set(
     *,
     workspace: Path,
@@ -762,7 +775,7 @@ def git_boundary_change_set(
             exclude=(
                 None
                 if revspec
-                else _reports_exclusion(
+                else generated_reports_exclusion(
                     workspace,
                     requested_workspace=requested_workspace,
                     comparison_ref=comparison_ref,

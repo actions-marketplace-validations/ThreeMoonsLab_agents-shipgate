@@ -375,8 +375,12 @@ coverage appends ship at `medium` and require explicit
 `--confidence medium` to apply.
 
 `apply-patches` is dry-run by default — `--apply` is required to
-mutate files. Containment-checked: any `target_file` outside
-`report.manifest_dir` aborts with exit code 5 before SHA verification.
+mutate files. Containment-checked before SHA verification: every
+`target_file` must be the Shipgate manifest, inside `report.manifest_dir` and
+inside the repository `apply-patches` works on — `--workspace <repo>`, or the
+directory it runs in and that directory's git toplevel. Anything else aborts
+with exit code 5. The report is untrusted input, so the commands `verify`
+prints name the repository with `--workspace`.
 
 ### Step 5 (optional) · Summarize for the user
 
@@ -504,9 +508,15 @@ existing workflow is reported in `cross_reference_path`.
   human-readable stdout is unstable; the JSON shape is the contract.
 - `scan` does not have `--json`; instead pass `--format json` and read
   `agents-shipgate-reports/report.json`.
-- Errors emit a structured `next_action` JSON line on stderr when
-  `AGENTS_SHIPGATE_AGENT_MODE=1` is set. Surface that path to the user
-  rather than scraping prose.
+- When `AGENTS_SHIPGATE_AGENT_MODE=1` is set, every error exit a command
+  handles (`2` to `5`), usage errors included, emits one structured
+  `next_action` JSON line on stderr. Surface that path to the user rather than
+  scraping prose. Where the command knows no specific recovery, the action is
+  `review`: act on the prose message printed with it. `verify` reports most
+  failures in the `verifier.json` it prints instead; [`AGENTS.md` § Agent
+  mode](../AGENTS.md#agent-mode) lists that and the other exceptions.
+  Agents Shipgate 1.3.0 and earlier print prose only on some paths; when no
+  JSON line appears, act on the message and the exit code.
 
 ## Pre-flight reminder
 

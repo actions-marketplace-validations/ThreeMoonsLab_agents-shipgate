@@ -30,7 +30,6 @@ import functools
 import hashlib
 import json
 import os
-import tempfile
 from collections.abc import Callable, Collection, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -38,7 +37,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, ParamSpec, TypeVar
 
-from agents_shipgate.core.errors import AgentsShipgateError
+from agents_shipgate.core.contained_write import UnsafeOutputPathError, write_contained
+from agents_shipgate.core.errors import AgentsShipgateError, format_error_message
 from agents_shipgate.core.privacy import redact_text
 from agents_shipgate.core.verification_identity import (
     plan_worktree_overlay_paths,
@@ -314,7 +314,7 @@ def _receipt_binding_refusal(
             else VerificationReceipt.model_validate_json(receipt_bytes)
         )
     except ValueError as exc:
-        return f"The bound terminal receipt could not be read: {exc}"
+        return format_error_message(exc, label="The bound terminal receipt could not be read")
     if receipt.request_id != request_id or receipt.decision_id != decision_id:
         return (
             "The bound terminal receipt closes a different request than the one "
@@ -333,7 +333,9 @@ def _load_receipt(out_dir: Path, ref: CurrentControlArtifactRef) -> Verification
     try:
         return VerificationReceipt.model_validate_json(data)
     except Exception as exc:  # pydantic ValidationError and friends
-        raise ValueError(str(exc)) from exc
+        raise ValueError(
+            format_error_message(exc, label="Invalid verification receipt")
+        ) from exc
 
 
 def bind_current_control_artifacts(
@@ -823,7 +825,10 @@ def _load_pointer(out_dir: Path, path: Path) -> CurrentControlPointer:
     except Exception as exc:  # pydantic ValidationError and friends
         raise CurrentControlUnavailable(
             "invalid_schema",
-            f"{CURRENT_CONTROL_ARTIFACT_NAME} is not a valid control pointer: {exc}",
+            format_error_message(
+                exc,
+                label=f"{CURRENT_CONTROL_ARTIFACT_NAME} is not a valid control pointer",
+            ),
             path=path,
         ) from exc
 
@@ -954,7 +959,10 @@ def _validate_control_currency(
         except (ValueError, OSError) as exc:
             raise CurrentControlUnavailable(
                 "workspace_unverifiable",
-                f"The recorded source and dependency inputs are no longer current: {exc}",
+                format_error_message(
+                    exc,
+                    label="The recorded source and dependency inputs are no longer current",
+                ),
                 path=out_dir,
             ) from exc
 
@@ -1165,7 +1173,10 @@ def _validate_worktree_currency(
     except (ValueError, OSError) as exc:
         raise CurrentControlUnavailable(
             "workspace_unverifiable",
-            f"The worktree overlay this decision committed to could not be recomputed: {exc}",
+            format_error_message(
+                exc,
+                label="The worktree overlay this decision committed to could not be recomputed",
+            ),
             path=out_dir,
         ) from exc
     observed = content_id(rows) if rows else None
@@ -1448,26 +1459,16 @@ def _publish(out_dir: Path, pointer: CurrentControlPointer) -> None:
         raise CurrentControlPublishError(
             path, "the existing pointer is a symlink and will not be followed"
         )
-    temporary: Path | None = None
     try:
-        out_dir.mkdir(parents=True, exist_ok=True)
-        handle, name = tempfile.mkstemp(
-            dir=out_dir, prefix=f".{CURRENT_CONTROL_ARTIFACT_NAME}.", suffix=".tmp"
-        )
-        temporary = Path(name)
-        with os.fdopen(handle, "wb") as stream:
-            stream.write(payload)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temporary, path)
-        temporary = None
+        # The one contained writer every scan output goes through (#1031):
+        # written beside the pointer, synced, and renamed into place, after
+        # refusing a link, special file or hard link at the destination.
+        write_contained(path, payload, root=out_dir, atomic=True)
         _fsync_directory(out_dir)
+    except UnsafeOutputPathError as exc:
+        raise CurrentControlPublishError(path, exc.reason) from exc
     except OSError as exc:
         raise CurrentControlPublishError(path, str(exc)) from exc
-    finally:
-        if temporary is not None:
-            with contextlib.suppress(OSError):
-                temporary.unlink()
 
 
 def _fsync_directory(directory: Path) -> None:

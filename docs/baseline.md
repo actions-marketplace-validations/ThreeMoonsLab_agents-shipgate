@@ -28,6 +28,16 @@ previously-set value, and preserves each entry's original
 JSON — hand-edits trip the integrity hash
 (`SHIP-BASELINE-INTEGRITY-MISMATCH`).
 
+Several baselines can share a directory (for example `baseline.json` and
+`baseline-prod.json`). They append to its one `baseline-audit.log`, and each
+verifies against the rows its own saves wrote, so saving one never changes
+whether another verifies. A baseline renamed or copied by hand has no audit
+history under its new name; save it under that name to record it. The name is
+compared exactly, so pass `--baseline` the file name it was saved under, not
+another letter case or a differently named file symlink to it. Line-ending
+conversions (a Windows checkout's CRLF) are not edits: the hash reads them as
+LF.
+
 Severity values in the baseline are the report-visible severities after
 `checks.severity_overrides` are applied. Matching still uses fingerprints, not
 severity, so changing an override does not create a new baseline identity.
@@ -174,6 +184,10 @@ it is, as is any path with `--no-base`. The `--baseline` file is read from the
 evaluated head. An in-repository `--diff-from`, `--baseline` or `--policy-pack`
 file that the change edits is reported by `SHIP-VERIFY-TRUST-ROOT-TOUCHED`
 (class `shipgate_state`, or `policy` for a pack), so a human reviews the edit.
+So is every policy pack the manifest declares, and, unless
+`baseline.integrity_mode` is `off`, the audit log of an in-repository
+`--baseline` (`baseline.audit_log`, or `baseline-audit.log` beside the
+baseline; class `shipgate_state`) (#1075).
 
 Finding delta buckets compare **identity**, not whether the PR caused a risk.
 `new_findings` means an identity was absent from the reference;

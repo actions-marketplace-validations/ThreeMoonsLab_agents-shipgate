@@ -1,15 +1,52 @@
-# Stability Contract · 1.2.0
+# Stability Contract · 1.3.0
 
-Unreleased #911: application comparison `0.4` adds optional `agent_settings`
+New in 1.3.0, #911: application comparison `0.4` adds optional `agent_settings`
 on a clone's binding side. Recognized source literals can change a row's
 compared declaration; they add no binding, release verdict or merge authority.
 Exact source-local SDK clones have their own bindings. Unknown receivers,
 constructor/handle changes and unread lists retain explicit uncertainty.
 See [the application contract](docs/application-comparison.md).
 
+Unreleased, #1146: application comparison `0.5` succeeds the released `0.4`.
+A binding whose compared meaning was read from what is bound and is the same
+on both sides is no longer a `not_established` row: `rows` is shorter for the
+same change, and its agent's optional top-level `read_same` names it once with
+its doubts (whether the agent holds it, or which file an import search
+reaches). A doubt about which definition or settings are bound keeps the row,
+with optional `doubts`. `compared` can become `partial` when a handoff or
+sub-agent target name is bound more than once or an MCP endpoint cannot be
+named. No published schema document exists for either version yet (#1044).
+
+Unreleased, #1147: application comparison `0.5`, still unreleased, also gives
+every row `caveats`. A row the comparison read on both sides whose every
+reason is a whole-program doubt (constructor identity, caller census, import
+search) states `added`, `removed` or `changed` with those reasons as
+`caveats` (`side`, `reason`, `at`) instead of being `not_established`; any
+other reason, and any reason the comparison does not recognise, still
+withholds it. A row with no reason at all is withheld too, and names the line,
+when its own agent's list is written to after construction
+(`agent.tools = [...]`), which earlier versions state. A consumer that read a
+stated row as established checks `caveats`. A comparison with a caveat is
+`partial`. The summary gains
+`counts.with_caveats`, `caveats[]`, `findings[].caveats` and
+`findings[].tools[].caveats`, and lists the findings that state a change first.
+
+Unreleased, runtime contract v43: `exit_code_policy` lists exit code `5`,
+which `apply-patches` already returned when it refused a requested write, and
+every published copy of the exit-code table is now one table (#1045). No
+command's exit code moves; `minimum_control_contract_version` stays `21`. See
+[the migration note](#exit-code-table-1045).
+
+Unreleased, verifier `0.22`, runtime contract v43 extended in place: the
+no-base stop
+publishes `base_status: "base_unresolved"` and the manifest-removal stop
+`diff_status.reason: "manifest_removed"` (#1071). No route, permission or exit
+code moves, and a `0.21` verifier reads as it was published. See
+[the migration note](#verifier-typed-stops-1071).
+
 What agents and CI integrations can rely on across versions of Agents Shipgate.
 
-Unreleased, runtime contract v42: an empty preflight plan no longer mints
+New in 1.3.0, runtime contract v42: an empty preflight plan no longer mints
 authority (#610). Through preflight `0.5`, a plan that named nothing to route
 returned the shared `complete` state with every permission granted, `merge`
 and `report_complete` included, and no verifier identity behind it. Preflight
@@ -19,7 +56,7 @@ Preflight never returns `complete` or `review_publishable`. `0.5` stays frozen
 and readable. `minimum_control_contract_version` stays `21`. See
 [the migration note](#planning-only-preflight-610).
 
-Also unreleased, in runtime contract v42: `complete` requires an evaluated
+Also new in 1.3.0, in runtime contract v42: `complete` requires an evaluated
 subject (#930). A detached `check` input (`--diff`, stdin or MCP `diff_text`)
 now returns `human_review_required` for every diff, an empty one included,
 and `mcp audit` grants nothing when its input was empty, named no recognized
@@ -27,20 +64,20 @@ MCP source, or was unreadable or structurally incomplete, whatever its
 `decision` says. No published schema or control state changes. See
 [the migration note](#evaluated-subject-930).
 
-Also unreleased: a GitHub workflow row states the event context, each job's
+Also new in 1.3.0: a GitHub workflow row states the event context, each job's
 token scopes and a calling job's permission ceiling apart (#920, #921, #924).
 A read-only `pull_request_target` workflow reads `access: read` and is never
 said to grant write; a same-repository reusable workflow's own `permissions`
 are read, so a ceiling it withholds is not a widening; and re-pinning an
 inheriting call to another reference is a `changed` row. Host-grants `0.9`,
-unreleased, gains two optional members on a reusable call. No control state
+new in 1.3.0, gains two optional members on a reusable call. No control state
 or `check` decision changes. See
 [the migration note](#actions-token-scopes-921).
 
-Also unreleased: Claude Code settings that run a command (`statusLine`,
+Also new in 1.3.0: Claude Code settings that run a command (`statusLine`,
 `apiKeyHelper` and five more) and `env` entries that redirect requests or load
 code (`ANTHROPIC_BASE_URL`, `NODE_OPTIONS`, …) are host grants and rows
-(#1027). Host-grants `0.9`, unreleased, gains `command_setting` and `env`
+(#1027). Host-grants `0.9`, new in 1.3.0, gains `command_setting` and `env`
 grants and a display-only `unmodelled_keys` on settings artifacts; a settings
 file that changed with no row headlines `Changed, not compared` instead of
 `No static host-grant changes detected`. No `check` decision changes. See
@@ -342,6 +379,13 @@ that cannot be expressed additively needs `2.0`. A deprecation cycle is counted
 in **shipped releases**, never in elapsed time on unreleased `main` — a
 deprecation nobody could install gave nobody the chance to migrate. Every
 published `docs/report-schema.v<version>.json` keeps its bytes forever.
+So does every other `docs/*-schema*.json` a release tag carries: each is
+pinned by sha256 in `scripts/published_schema_pins.json`, the generator refuses
+to rewrite one, and a change needs a successor schema version (#1044). A
+release bump no longer rewrites agent-handoff v9, agent-result v3 or
+agent-boundary-result v3: their schema default for `tool.version` stays
+`1.2.0`, the value v1.2.0 published (v1.0.0 and v1.1.0 each stamped its own
+version there), while the field itself still reports the running version.
 
 The freeze is conditional: it holds while no breaking change lands, and a
 breaking change restarts it and invalidates every qualification receipt
@@ -356,9 +400,1853 @@ the Action tag) for reproducible CI.
 
 ---
 
+<a id="verifier-typed-stops-1071"></a>
+
+## Migration Note: Unreleased — the no-base and manifest-removed stops are typed (verifier `0.22`, contract v43 extended in place, #1071)
+
+**What was wrong.** Verifier `0.21` shipped in 1.2.0 with closed enums, so the
+two fail-closed stops `verify` gained in 1.3.0
+([migration note](#verify-base-unresolved-1023)) reused existing values. A run
+with neither `--base` nor `--no-base` whose base detection found nothing
+published `base_status: "ref_missing"` and `diff_status.reason:
+"refs_missing"`, exactly as a run whose named `--head` or `--base` is not
+available locally does; only the `base_unresolved` token at the start of
+`diff_status.detail` told the two apart. A change that removes the configured
+manifest published `diff_status.reason: "not_attempted"`, the reason a run that
+never reached a diff for any other cause publishes, and only the sentence in
+`detail` said why.
+
+**What changes.**
+
+- `verifier.json` is `verifier_schema_version: "0.22"`
+  ([`docs/verifier-schema.v0.22.json`](docs/verifier-schema.v0.22.json)).
+- `base_status` gains `"base_unresolved"`. The no-base stop publishes it, on
+  `verify` and on `verify --preview` (which published `"not_requested"`). Its
+  `diff_status` stays `unavailable`/`refs_missing` with `fetch_repairable:
+  true`, and `detail` still begins with `base_unresolved` for one cycle, for
+  consumers written against `0.21`. A named ref that is not available locally
+  stays `"ref_missing"`.
+- `diff_status.reason` gains `"manifest_removed"`. The manifest-removal stop
+  publishes it in place of `"not_attempted"`, with `fetch_repairable: false`.
+- Every consumer in this engine that routes on `base_status` treats
+  `"base_unresolved"` as an unavailable base, as it treated `"ref_missing"`:
+  the `fetch_base` route, the withheld repair task and the compact agent
+  result's `verify_base_base_unresolved` diagnostic. None reads `detail`.
+- The PR comment's `Base diff:` line names `base_unresolved` for the no-base
+  stop, and a no-base preview now prints that line too.
+
+**Who must act.** A consumer that told the no-base stop apart by the
+`base_unresolved` prefix of `diff_status.detail` switches to
+`base_status == "base_unresolved"` before the prefix is dropped. A consumer
+that branches on `diff_status.reason` adds `"manifest_removed"`; until it
+does, it reads the value as it reads any unrecognized reason: the diff was not
+read in full. A consumer validating against the published `0.21` schema
+validates `0.22` artifacts against `0.22`.
+
+**What does not change.** No control state, permission, next action,
+headline, exit code or other field moves, and no other schema document
+changes. `docs/verifier-schema.v0.21.json` keeps its bytes, and a `0.21`
+artifact reads as it was published: its no-base stop keeps `"ref_missing"`
+and its removal keeps `"not_attempted"`; the reader does not parse `detail` to
+upgrade either. A `0.21` or earlier artifact that claims either new value is
+refused. The runtime contract stays v43, still unreleased, extended in place
+to advertise verifier `0.22`, and `minimum_control_contract_version` stays
+`21`.
+
+---
+
+<a id="exit-code-table-1045"></a>
+
+## Migration Note: Unreleased — one exit-code table, and exit `5` in the contract (contract v43, #1045)
+
+**What was wrong.** The exit codes were written out by hand in more than ten
+places, with three different sets of codes. `contract --json` (`exit_code_policy`) and
+`.well-known/agents-shipgate.json` listed `0`, `2`, `3`, `4`, `6` and `20`;
+`docs/errors.json` added `5`; `AGENTS.md` and the shipped skill listed `0`,
+`2`, `3`, `4` and `20` and described `20` as a strict-mode failure, though
+advisory mode exits `20` on a `fail_on` match. `apply-patches` exits `5` when
+it refuses a requested write, so a caller built from the contract had no row
+for a code a command returns.
+
+**What changes.**
+
+- `exit_code_policy` gains `"5"`: a requested write was refused and nothing
+  was written. Its `"20"` meaning now names the advisory `fail_on` match
+  and the fixture gates beside strict mode's conditions and the opt-in
+  gates. Row `20` of [§ Exit codes](#exit-codes) also names `registry report
+  --drift --fail-on-drift` and `fixture run`'s replay check, which it left
+  out, and row `2` the commands that exit `2` on an unreadable input file.
+- `.well-known/agents-shipgate.json` `exit_codes` maps each code to its
+  identifier only (`"20": "gate_failure"`, new `"5": "write_refused"`); the
+  long `20` text it carried left out the advisory case. The meaning is in
+  `exit_code_policy` beside it.
+- [`STABILITY.md` § Exit codes](#exit-codes), `docs/errors.json`, the README,
+  `AGENTS.md`, the agent guide and the skill are rendered from one table,
+  `src/agents_shipgate/schemas/exit_codes.py`, and a test checks every copy
+  against it and every exit code the CLI raises against the table.
+- Each Markdown table now says that exit `1` is outside the contract: an
+  uncaught internal error or an interrupted run.
+
+**Who must act.** A caller that switches on `exit_code_policy` can add a `5`
+row. A caller that parsed the old `.well-known` `exit_codes."20"` text must
+read `exit_code_policy."20"` instead.
+
+**What does not change.** No command's exit code moves: the commands that
+exit `2` on an input file they cannot read (`apply-patches --from`,
+`evidence-packet --from`, `mcp audit --diff`, `trigger` and the others row `2`
+names) still do, as the table now says, and `apply-patches` keeps exit `5` for
+each of its refusals. No schema, error kind or control state changes, and
+`minimum_control_contract_version` stays `21`.
+
+---
+
+<a id="unmodelled-keys-beside-rows-1153"></a>
+
+## Migration Note: Unreleased — a changed settings key no reader compares is named beside the file's rows (#1153)
+
+No schema, member, status, check ID or `minimum_control_contract_version`
+moves: verifier stays `0.21`, `diff --json` stays `0.4`, host-grants inventory
+and baseline stay `0.10` and drift `0.9`. What changes is what one coverage
+item may carry, and where it sorts.
+
+**What was wrong.** Since 1.3.0 (#1027) a Claude Code settings file whose keys
+no reader compares changed was named, `Changed, not compared: <file> (keys this
+entry does not compare: …)`, only when the file gave no row. Adding such a key
+beside a modelled edit, such as `defaultMode: bypassPermissions`, printed the
+row and `<file> (claude-code): compared; 1 row`, and the key appeared nowhere in
+`diff`'s text or `--json`, `verify`'s host comparison or the PR comment.
+`check` on the same change named it (`unknown_host_config_key`).
+
+**What changes.**
+
+- **Coverage.** A `compared` item with `rows` may carry the same `detail` the
+  no-row statuses carry, `keys this entry does not compare: …`, whenever those
+  keys changed. A `compared` item with no row never carries it. A key the same
+  on both sides is not named.
+- **Order.** Such an item sorts with the changes no row describes, ahead of a
+  source only one side published, one not proven unchanged and the other
+  sources with rows, so the cap of ten never counts it away behind sources the
+  rows already name. Items without it keep their order.
+- **Text.** Its line reads `<file> (claude-code): compared; 1 row; changed, not
+  compared (keys this entry does not compare: …)`, or `read in head only; 1 row;
+  not compared (…)` for a file only one side has, in `diff`, `verify` and the
+  PR comment. The rows and every headline are unchanged.
+
+**Compatibility.** The published verifier `0.21` schema already allows
+`detail` on every item. A reader that applies an earlier build's cross-field
+rule, which refused `detail` on any `compared` item, refuses such an item, as
+it did #1027's on the no-row statuses. A consumer that reads `detail` only on the no-row statuses should read
+it on a `compared` item with rows too.
+
+---
+
+<a id="unchanged-directory-links-1004"></a>
+
+## Migration Note: Unreleased — an unchanged in-tree directory link is named, not a refusal (#1004)
+
+No schema, member, reason code, check ID, limit kind or
+`minimum_control_contract_version` moves, and host-grants stays `0.9`. What
+moves is which comparisons name an unchanged limit instead of refusing, and so
+which are `comparable`.
+
+**What was wrong.** `chanzuckerberg/single-cell-data-portal#7802` changes only
+`.mcp.json`. Its four Terraform environment links, such as
+`.happy/terraform/envs/dev/modules -> ../../modules`, and the directory they
+name are identical at the merge base and the head. Such a link is not at a
+boundary location, so the reader does not read through it (#700), and a `**/`
+glob such as `**/CLAUDE.md` could match beneath it, so it is a blocking
+`unreadable` limit under every host with such a glob (`claude-code`, `codex`,
+`cursor`, `openshell`). `unreadable` was never named as unchanged (#721,
+#822), so `diff`, `verify` and the PR comment refused the whole comparison:
+`incomparable`, `base_inventory_incomplete; head_inventory_incomplete`, no
+row. Replayed with its real trees, it is now `comparable` with the six
+`.mcp.json` rows the change makes, and the four links named.
+
+| The issue's static control | `1.3.0` `diff`, `verify` and PR comment | now |
+| --- | --- | --- |
+| no link; `.mcp.json` gains a server | `comparable`, 1 row | unchanged |
+| the same, beside an unchanged `.happy/terraform/envs/dev/modules -> ../../modules` | `incomparable`, 0 rows | `comparable`, the same row; the link named in `unchanged_limits` (`limit: unreadable`) under each of the four hosts |
+
+- **The proof.** Read from Git objects, never by following the link. All of
+  these must hold:
+  - **the link:** on both sides an entry of mode `120000` at the path, with
+    the same blob (so the same text), and a directory at every component
+    above it;
+  - **where it lands:** its text names, in one hop, a directory inside the
+    repository, walked one component at a time as the filesystem walks it
+    (so `missing/../modules` fails at `missing`), that does not hold the link
+    itself;
+  - **what it holds:** the same Git tree object on both sides, so the same
+    files, modes and bytes, with no link or submodule anywhere beneath it,
+    and at most 10,000 files.
+
+  The base and a commit head are read from their tree entries. A working-tree
+  head (`diff`, `verify` without `--head`) is read without following any
+  link: each component by its own entry, the link by its own text, and every
+  entry beneath the directory it names by its own entry, each file by its
+  unfiltered hash, which must match the base's tree exactly. An untracked or
+  ignored file there, an edit, a changed executable bit, a link or a special
+  file keeps the limit. No `textconv` or filter runs, so a checkout with
+  `core.fileMode=false` or `core.autocrlf` that changes the bytes or the
+  executable bit on disk keeps the limit too, as #822's file proof does.
+- **Build output.** One exception to the working-tree rule: a directory or
+  link named as one the repository walk never enters (`.git`, `.hg`, `.svn`,
+  `node_modules`, `site-packages`, `.venv`, `venv`, `__pycache__`,
+  `.pytest_cache`, `.mypy_cache`, `.ruff_cache`, `.tox`, `.nox`) is not
+  walked, so what a local run leaves untracked there does not count as a
+  change. Every host's reader enumerates its sources from that walk, so none
+  reads a configuration file beneath such a name, at its real path or through
+  the link; a file another reader opens by reference, such as a hook script,
+  is compared at its own path or carries its own limit. A file Git tracks
+  beneath such a name still counts, checked by its own entries. Any other
+  ignored name, such as `.terraform`, still counts as a change.
+- **Bounds.** A directory several links name is listed, matched against the
+  registry and checked in the working tree once per comparison. One
+  directory may hold at most 10,000 files and, in a working tree, 64 MiB;
+  one comparison examines at most 20,000 files and 128 MiB beneath all its
+  links together. The comparison also caps Git lookups at 1,024 and bounds
+  working-tree directory enumeration. Past a bound the link keeps its limit,
+  and the coverage `detail` identifies the bound that prevented proof.
+- **Configuration cannot be moved behind a link (owner ruling).** A link
+  where a host reads agent configuration keeps its blocking limit, however
+  unchanged. It is decided by the boundary registry's own patterns,
+  case-insensitively (`is_host_configuration_location`):
+  - the link is itself a file a reader opens: an adapter's exact path or glob
+    match (`AGENTS.md`, `pkg/CLAUDE.md`, `pkg/.mcp.json`), a plugin manifest,
+    marketplace or hook-named file;
+  - it is at, under or above a directory a host reads at a fixed place at
+    the repository root: the directory of an exact path (`.claude`,
+    `.codex`, `.cursor`, `.vscode`, `.shipgate`, `policies`) or the literal
+    directory of a glob (`.claude/commands`, `.claude/skills`,
+    `.cursor/rules`, `.agents/skills`, `.github/workflows`,
+    `.agents-shipgate`), so `.github`, `.agents` and anything under them
+    count. These are anchored at the root, as the registry reads them: a
+    nested `docs/.cursor`, `docs/.vscode`, `docs/.agents` or `pkg/policies`
+    is not one, and an unchanged link there is named;
+  - any of its components is a directory a `**/` glob reads anywhere
+    (`.claude`, `.codex`, `.github`, `.shipgate`) or a plugin manifest
+    directory (`.claude-plugin`, `.codex-plugin`, any `.<name>-plugin`);
+  - a file beneath the directory it names would, through the link, be any of
+    the above: a `CLAUDE.md`, `AGENTS.md`, `.mcp.json`, `.claude/…`,
+    `.codex/config.toml`, `.github/workflows/*.yml`, plugin manifest or hook
+    file. A `**/` glob can match beneath any directory, so this is asked of
+    every path Git lists beneath the link, not of the link's name alone.
+- **Still refused.** A link retargeted, even to an identical copy, or
+  rewritten to name the same directory (`../../modules` to `../.././modules`);
+  a file edited, added or made executable beneath it; a link added or
+  deleted; a link replaced by a directory holding the same files, or the
+  reverse; a dangling, external, escaping or looping link; a chain; a link
+  through a link; and a directory holding a link.
+- **Who reads the proof.** One function answers it for `diff --json` and
+  `verifier.json`'s `unchanged_limits`, the `Not compared: unchanged in this
+  change and not read` list of `diff`, `verify` text and the PR comment, and
+  the unchanged limits a `partial` comparison may carry beside its withheld
+  directories ([#808](#partial-host-comparison-808)). `unchanged_limits[].detail`
+  for such a link says why it was not compared instead of repeating the
+  reader's advice to replace the link.
+- **`check`.** Its boundary result cannot name a limit (#721), so where the
+  other routes now compare past the link it refuses with
+  `unchanged_limits_not_representable`, as it does for every unchanged limit,
+  instead of `base_inventory_incomplete` / `head_inventory_incomplete`. Its
+  rows stay empty, and its decision, violations, `input_coverage` and control
+  do not move.
+- **#1154.** A changed host file the reader could not read holds `verify` at
+  `insufficient_evidence`. An unchanged link is not in the change, so it adds
+  no evidence gap: a readable widening beside it is still `blocked` on its own
+  row, and an unreadable changed settings file beside it gets its own gap and
+  no other.
+- **Not in the Action yet.** A configured `verify --head` (what the Action
+  runs) archives the whole head commit, and that archive still refuses any
+  committed link, as before this change (#688's whole-tree refusal, which
+  the host-tree archive no longer applies): `Git tree contains unsupported
+  external binding at <path> (mode 120000, type blob).` followed by the
+  misleading `Fix the manifest in place`. Such a repository never reaches the
+  host comparison in the Action. `diff`, `verify` on a checkout and a
+  manifest-free `verify --head` reach it and name the link.
+- **Not changed.** The inventory, its issues and their messages, `audit
+  --host`, saved host-grants baselines, which still refuse an incomplete
+  inventory because a baseline acknowledges evidence (#721), drift, every
+  row's value and every control state and route. The published
+  `HostComparisonLimit` description in verifier schema `0.21` still says
+  `unreadable` is only a selected hook script; that description is frozen,
+  and this note extends it.
+
+**Compatibility.** No field changes shape: `limit: unreadable` has been a
+published `unchanged_limits` value since #702. A consumer that switches on
+`comparison_status` reads `comparable` (or `partial`) where `1.3.0` read
+`incomparable` for these layouts, with the link in `unchanged_limits`, and
+`check` reads `unchanged_limits_not_representable` where it read the two
+inventory reasons.
+
+---
+
+<a id="capability-lock-plugin-opt-in-1062"></a>
+## Migration Note: Unreleased — verifier capability locks record effective plugin opt-in (#1062)
+
+`verify` records `source.plugins_enabled` as `false` when plugin opt-in is
+unset or `--no-plugins` is set, and `true` when opt-in takes effect. This
+matches `capability export`. A default opt-out run now has a different
+`hashes.source_set_hash` from one produced by the earlier verifier with the
+same inputs. `capability diff` copies this hash into its `base` and `head`
+references, and `attest` copies it into `capability_lock.source_set_hash`.
+Regenerate a pinned hash from the same source and plugin setting when
+updating the verifier.
+
+---
+
+<a id="write-containment-1031"></a>
+
+## Migration Note: Unreleased — writes stay inside roots the run chooses, and every Git child runs with one environment (#1031)
+
+**What was wrong.** Write boundaries took their root from the input they were
+meant to contain, and nothing checked the files written inside them.
+
+- `apply-patches` compared each patch target with `manifest_dir`, which it
+  read from the same report as the patches. A report could name another
+  directory as its own and patch a file there, or name any YAML or JSON file of
+  the repository it ran in.
+- `output.directory` in `shipgate.yaml`, which a pull request can change, was
+  joined onto the manifest's directory unchecked, so an absolute or `..` value
+  made `scan` write and clear report files outside the workspace. Every report
+  writer also followed a link at its destination, so a committed link in the
+  reports directory, at a file or at a directory, carried a write outside it.
+- A `set_pointer` patch whose pointer ended in `-` stopped `apply-patches`
+  with a traceback instead of the documented exit `2`, and a target that was a
+  directory did the same.
+- The Git environment was written out by hand at five places that had drifted
+  apart: discovery ran Git without `GIT_ALLOW_PROTOCOL`; `authorization
+  execute` without `GIT_ATTR_NOSYSTEM`, `GIT_OPTIONAL_LOCKS` and `GIT_PAGER`;
+  and `fixture run` with the operator's whole Git configuration.
+
+**What changes.**
+
+- **`apply-patches` targets.** A target must lie under the report's
+  `manifest_dir` *and* under a root the run names itself: the new
+  `--workspace <dir>` option, or else the directory it is started in, plus the
+  git toplevel containing that directory. A toplevel counts only when its
+  `.git` is a directory or a file naming a `gitdir:`, and on POSIX only when
+  that entry is owned by the current user (Windows has no ownership check);
+  anything else at the nearest `.git` narrows the roots instead of widening
+  them. The target must load as a Shipgate manifest, the only file a generated
+  patch edits, before the patch and again once every patch for it is applied
+  in memory; a protected agent-boundary or trust-root file is refused by name. Anything else exits `5` (`other_error`, with a
+  `review` action naming the report and the resolved target) and nothing is
+  written. The `apply-patches` commands `verify` prints carry
+  `--workspace <repository>`, so they work from any directory.
+- **Pointers.** A patch pointer that does not fit its document is a malformed
+  patch: exit `2`, `malformed_patch`, and no file is written. Tokens follow
+  RFC 6901: a list index is `0` or a decimal without a leading zero, and names
+  an existing element; `-` may end only an `append_pointer`, which appends to
+  that list; `~` must be followed by `0` or `1`; nothing descends into a
+  scalar. One spelling differs from RFC 6901, as before: `/` names the whole
+  document, which no patch may target, not the member with an empty name. An
+  `append_pointer` whose last token indexes a list element now appends to that
+  element when it is a list, as a key does; it used to append to the parent
+  list and ignore the index. Every file is planned before any is written, so a
+  bad pointer in one file no longer leaves another rewritten.
+- **`output.directory`.** It must be a relative path with no `..` component.
+  An absolute path, a Windows drive or UNC path, or a `..` segment is a
+  `config_error` (exit `2`) when the manifest loads, for every command that
+  loads it. `docs/manifest-v0.1.json` carries the rule as a `pattern`.
+- **The reports directory, typed or default.** An output directory typed
+  with `--out` (`scan`, `verify`, and the GitHub Action's
+  `--out agents-shipgate-reports`) and `verify`'s default
+  `<workspace>/agents-shipgate-reports` are checked from the repository root
+  (the git toplevel, or the manifest's directory outside Git) before they are
+  resolved, and so is `output.directory`. Every component inside the
+  repository must be a plain directory, not a link or a Windows junction: a
+  reports directory that is itself a link is refused, even one pointing inside
+  the workspace, and so is a link deeper in the path. The directories above
+  the repository root are the operator's choice, and a location outside the
+  repository may still be reached through a link.
+- **Every file `scan` writes or clears** — reports, packet files, the advisory
+  scaffolds, `current-control.json` and the stale verifier artifacts it
+  removes — and `verify`'s `verification-inputs/` copies and the stale scan
+  artifacts it clears before a manifest-free run go through one contained
+  writer. Before anything is written or removed it refuses a link or
+  junction in any directory below the trusted root, a link at the destination
+  (one that stays inside the workspace included), a special file, a hard link,
+  and a spelling outside the root; where the platform supports it, the file is
+  opened with `O_NOFOLLOW` and re-checked. The trusted root is the manifest's
+  directory for `output.directory`, and the checked output directory itself for
+  `--out`. `verify` clears stale verifier artifacts the same way, so a linked
+  one is refused instead of being removed.
+- **Git.** Every Git child — discovery, `verify`'s plumbing, `fixture run`,
+  `authorization execute` and the Claude Code hook runner — runs with
+  `agents_shipgate.core.git_env.hardened_git_env()`, which holds the union of
+  the variables the copies set. The fixture also turns off hooks and commit
+  signing for the history it writes, and no longer reads the operator's global
+  or system Git configuration. The hook runner's values are written into it
+  from the same module. The zero-install `tools/shipgate-detect.py` cannot
+  import the package, so it keeps a copy, now with `GIT_ALLOW_PROTOCOL`, that
+  `tests/test_git_env.py` holds equal to the module.
+- **Shared helpers.** The path shown for a file relative to a root has one
+  implementation, and so does the walk that refuses a symlink on the way to a
+  file. On Windows, a path outside its root, and the `generated_reports` and
+  baseline paths of a scan, now print with forward slashes, as every other path
+  in a report already did. Nothing changes on POSIX.
+
+**What does not change.** No schema version, contract version, check ID or
+exit-code meaning moves, and no report field is added or removed. A manifest
+with a relative `output.directory` whose reports directory holds plain files,
+and a report applied from inside its repository, behave as before.
+
+**Who must act.**
+
+- A manifest whose `output.directory` is absolute or leaves its directory:
+  remove `output.directory`, or make it a relative path inside the manifest's
+  directory. The value is refused when the manifest loads, so `--out` does not
+  rescue that run; to write reports elsewhere afterwards, pass `scan --out`.
+  `verify` passes its own `--out`, but a base or head manifest holding such a
+  value now fails to load.
+- A reports directory that is, or contains, a symbolic or hard link, or that
+  sits below a linked directory of the repository: replace the link with a
+  plain directory or file, or choose an `--out` outside the repository.
+- A pipeline that runs `apply-patches` from outside the repository the patches
+  are for: pass `--workspace <repository>`, or run it from inside. `bootstrap`
+  already runs it from the workspace.
+
+---
+
+<a id="policy-pack-not-a-workflow-1143"></a>
+
+## Migration Note: Unreleased — a policy pack is not a workflow, and a case variant of a workflow or Codex config name is compared (#1143)
+
+**What was wrong.** Two predicates disagreed with the reader about what a
+workflow is.
+
+- `check`'s workflow predicate (`core/host_boundary.py::_is_workflow_path`)
+  took any `.yml` or `.yaml` that the boundary registry's `shared` adapter
+  enumerates, and tested whether what followed its first 18 characters held a
+  `/`. It never tested the `.github/workflows/` prefix. The `shared` adapter
+  also enumerates `policies/*.shipgate.yaml` and the named boundary policies,
+  so every pack was evaluated as a GitHub workflow:
+  - a top-level `permissions: write-all` got `HOST-WORKFLOW-WRITE-ALL`, so
+    `check` answered `block`, and full `verify` published
+    `SHIP-HOST-BOUNDARY-WORKFLOW-WRITE-ALL` with `blocks_release` and a
+    `blocked` release decision;
+  - a `permissions` mapping with a `write` scope got
+    `HOST-WORKFLOW-PERMISSIONS-EXPANDED`, and an `on: pull_request_target`
+    key got `HOST-WORKFLOW-PULL-REQUEST-TARGET-ADDED`;
+  - a pack that did not parse got `HOST-CONFIG-PARSE-FAILED`, with evidence
+    `workflow_yaml_parse_failed`.
+
+  Each of these displaced the pack's own
+  `BOUNDARY-PROTECTED-SURFACE-UNCLASSIFIED` row, because the protected-surface
+  fallback skips a path that already carries a violation. The same predicate
+  compared the extension case-sensitively, so it never evaluated
+  `.github/workflows/CI.YML`.
+- The reader's parser (`HostStaticParseCache.parse` in `core/host_grants.py`)
+  chose TOML and YAML by a case-sensitive suffix. The registry matches names
+  case-insensitively, so `.github/workflows/CI.YML` was a workflow and
+  `.codex/CONFIG.TOML` the Codex config, and both went to the JSON parser.
+  Both inventories recorded a blocking `parse_failed`:
+  - `diff` and `verify` refused the comparison with no rows;
+  - `audit --host --save-baseline` refused the repository;
+  - `check` answered `require_review`, with `BOUNDARY-INPUT-INCOMPLETE`, where
+    the same `write-all` widening in `ci.yml` blocks.
+
+**What changes.**
+
+- `check` evaluates as a workflow exactly what the reader reads as one:
+  `boundary_registry.is_github_workflow_path` (#1110), which is a `.yml` or
+  `.yaml` directly in the root `.github/workflows/`, case-folded. An edit to a
+  `policies/<name>.shipgate.yaml` pack is
+  `BOUNDARY-PROTECTED-SURFACE-UNCLASSIFIED` (`require_review`) whatever keys
+  it holds, as an ordinary edit to it is.
+  - A pack edit that blocked through `HOST-WORKFLOW-WRITE-ALL` now gets
+    `require_review`.
+  - One that drew a `HOST-WORKFLOW-*` review rule or
+    `HOST-CONFIG-PARSE-FAILED` still gets `require_review`, now under the
+    pack's own rule, with that rule's evidence and fingerprint.
+- The reader chooses its parser by the case-folded suffix, and the Codex
+  grant reader folds the suffix the same way, so a parsed `CONFIG.TOML`
+  publishes the grants `config.toml` would. `CI.YML` and `Release.Yaml`
+  compare as `ci.yml` and `release.yaml` do: a `write-all` widening is a
+  `critical` widened row on `diff` and `verify`, and `block` from `check`
+  through `HOST-WORKFLOW-WRITE-ALL`.
+
+**What does not change.** These stay as they were:
+
+- every lower-case root workflow, with its grant id and `config_sha256`;
+- a nested copy such as `samples/x/.github/workflows/ci.yml`, which is
+  never evaluated as a GitHub workflow;
+- the rows `diff` and `verify` publish for a policy pack;
+- rule IDs, check IDs, schemas and the contract.
+
+No baseline saved by 1.3.0 holds an upper-case workflow or Codex config,
+because 1.3.0 refused to save one. GitHub's workflow syntax reference
+requires a `.yml` or `.yaml` extension in `.github/workflows` and says nothing
+about letter case. So a case variant stays a workflow, treated conservatively
+as every registry name is (`core/globbing.py::glob_match_ci`).
+
+**Who must act.** No configuration change is needed.
+
+- A pipeline that relied on `check` or `verify` blocking a policy-pack edit
+  through `HOST-WORKFLOW-WRITE-ALL` now gets `require_review` for it, as for
+  any pack edit.
+- A waiver for a `HOST-WORKFLOW-*` or `HOST-CONFIG-PARSE-FAILED` finding on a
+  pack path no longer matches anything and can be dropped.
+- A repository with an upper-case workflow name now gets a host comparison
+  where it got a refusal, and `block` from `check` where it got
+  `require_review`.
+
+---
+
+<a id="unreadable-host-input-1154"></a>
+
+## Migration Note: Unreleased — a changed host configuration the reader cannot read holds the verdict at `insufficient_evidence` (#1154)
+
+**What was wrong.** A pull request that added `Bash(*)` to
+`.claude/settings.json` was `blocked`, and `verify --ci-mode strict` exited
+`20`. The same pull request with the file padded past the reader's 1 MiB
+per-file bound (still valid JSON), with one value longer than that bound, with
+a leading `// widened` line, or with its closing braces missing was
+`review_required`, exited `0`, and its control was `review_publishable`: the
+`SHIP-HOST-BOUNDARY-PERMISSION-WILDCARD-ALLOW` blocker was gone and two medium
+review rows (`SHIP-HOST-BOUNDARY-CONFIG-PARSE-FAILED`,
+`SHIP-AGENT-BOUNDARY-INPUT-INCOMPLETE`) stood in for it. A settings file whose
+`permissions.allow` was a string, an unparseable OpenShell policy and an
+unparseable base did the same. Unread tool input was already a coverage gap
+that held the decision at `insufficient_evidence`; unread host input never
+reached that path. A valid `.claude/settings.json` nested 5,000 levels deep
+made `diff`, `check` and `audit --host` exit `1` with a `RecursionError`
+traceback and `verify` exit `4` with `internal_error`; one whose top level was
+an array made `check` fail with a traceback. And `check --diff` reported
+`decision: "allow"` and `input_coverage: "complete"` beside a control that
+stopped, for an empty diff and for any other diff with no finding.
+
+**What changes.**
+
+- **Unread changed host input.** For every path the change touches (git's
+  changed-file list between the base and head) on which the boundary
+  assessment holds a row saying that file was not read, `verify` adds one
+  entry to the report's `policy_evidence_gaps[]`: kind
+  `unknown_policy_evidence`, `source_type` `agent_boundary_input`,
+  `source_ref` and `subject` the path, `policy_id` the row's check ID, a `why`
+  that names the unread side (base, head or both), and a
+  `provide_policy_evidence` action for a human. Such a row is
+  - a `SHIP-HOST-BOUNDARY-CONFIG-PARSE-FAILED` or
+    `SHIP-CODEX-BOUNDARY-CONFIG-PARSE-FAILED` row whose evidence kind does not
+    say the file was read, other than a `*_content_unresolved` row, which says
+    only that the diff could not be turned back into text; or
+  - a `SHIP-AGENT-BOUNDARY-INPUT-INCOMPLETE` row for a file the reader did not
+    read: a read or parse failure, a structure it cannot interpret (a Claude
+    Code settings layer or hook file whose shape it refuses; another file the
+    inventory reads under that host, such as a nested workflow it files as
+    configuration, keeps its review route), a hook file of an
+    enabled plugin it does not open (#809), an OpenShell document it refuses,
+    or a binary file. A diff record with no content is not one: it says what
+    the supplied diff lacks (`scan --changed-files` supplies names only).
+
+  The one decision engine then reads it like any policy evidence gap. The
+  decision is `insufficient_evidence`, or `blocked` when a blocker exists, or
+  `review_required` when an active high or critical review item on a reachable
+  tool outranks the gap (the engine's existing precedence).
+  `evidence_coverage.policy_gap_count` counts it, so strict mode exits `20` in
+  all three cases, as [Exit codes](#exit-codes) already states for a policy
+  evidence gap. The verifier's control is `human_review_required` with no
+  permissions, where it was `review_publishable`: a run that did not read a
+  file the change edits did not read the change. `check` already stopped on the
+  same refs, and its `require_review` is the projection it gives
+  `insufficient_evidence`. The gap is not a finding, so `checks.ignore`, a
+  baseline or a severity override cannot clear it. The review rows stay.
+- **An unparseable base.** When only the base side does not parse, the head is
+  not judged against it: no row claims what the change added, and the gap says
+  the base version was not read. A base past the size bound is different: the
+  diff carries its text whole, so the change is judged on its rows.
+- **Final newlines.** The diff reader honours Git's `\ No newline at end of
+  file` marker on both sides. It dropped it, so a new host configuration
+  without a final newline was rebuilt with one, no longer matched the file,
+  and read as unresolved content.
+- **The size bound.** `MAX_HOST_CONFIG_BYTES` stays 1 MiB, and a file past it
+  is refused whole. Raising it for a changed file would move the cliff without
+  removing it; holding the verdict removes the reason to pad.
+- **Depth and shape.** Every host reader parses through one bound: a document
+  nested more than 64 levels (`MAX_HOST_CONFIG_DEPTH`) is refused as a file the
+  static parser rejected, `static parser rejected this json file (nested more
+  than 64 levels deep)`. `diff` names it as a `parse_failed` limit, `audit
+  --host` as a blocking `parse_failed` issue, and `check` as a
+  `SHIP-HOST-BOUNDARY-CONFIG-PARSE-FAILED` (or Codex) row whose evidence adds
+  `parser: "NestingLimitExceeded"` and `max_depth: 64`. A JSON host
+  configuration whose top level is not an object, or an MCP file whose
+  `mcpServers`/`servers` map is not one, is a
+  `SHIP-HOST-BOUNDARY-CONFIG-PARSE-FAILED` row (`json_parse_failed`, or
+  `old_json_parse_failed` for the base, with `parser: "NotAnObject"` and,
+  for a server map, `member`). It was read as no servers.
+- **Detached diffs.** A diff bound to no checkout (`check --diff`, stdin, MCP
+  `shipgate.check` `diff_text`) establishes no change, and its control already
+  stopped for a human on every route (#930). Its `decision` is never `allow`:
+  one that would have been is `require_review`. Its `input_coverage` is
+  `unknown` where it read every file it was given, and `issues` then names
+  `boundary_diff_unbound`; a partial read stays `partial`. The control is
+  byte for byte the stop it was, and the rows of the files the diff names
+  still compare. `risk_level` stays explanatory and the detached rule leaves
+  it alone: it reports what the rows found, `none` beside `require_review`
+  when they found nothing. The deprecated `codex-boundary-json` projection carries the
+  same `decision`. `AgentBoundaryResultV1` refuses `decision: "allow"` with
+  `input_coverage` other than `complete`, or beside a control that stops; the
+  published `agent-boundary-result-schema.v3.json` keeps its pinned bytes.
+
+**What does not change.** No schema version, field, CLI flag, exit code
+meaning, check ID or contract version; `source_type` is an existing free-text
+field and `boundary_diff_unbound` a value of the open `issues[]` list. Other
+incomplete-input rows keep their review route: an instruction file whose
+structure is not modelled (it was read), a file renamed out of a boundary
+path, a setting the reader reads but does not model, and the coverage summary
+row. A host configuration git reports identical on both sides adds no gap:
+readable, it contributes no row, so its unreadable copy keeps the
+`SHIP-AGENT-BOUNDARY-INPUT-INCOMPLETE` review row it already raised, and no
+pull request in that repository fails over a file it does not touch. A
+worktree or ref-range `check` with no change is an evaluated "nothing changed"
+and still reports `allow`.
+
+**Who must act.** A strict pipeline that passed a pull request editing an
+unreadable host configuration now fails it until the file is readable or a
+human merges it. A consumer that read `review_publishable` from such a run
+sees `human_review_required`. One that read `decision: "allow"` or
+`input_coverage: "complete"` from `check --diff` or MCP `shipgate.check` sees
+`require_review` and `unknown`; switch on `control.state`, as the contract
+already says.
+
+---
+
+<a id="config-error-routing-328"></a>
+
+## Migration Note: Unreleased — committed tree content verify refuses is routed as Agents Shipgate's, not as a manifest edit (#328)
+
+No schema, error kind, message, exit code or contract version moves. What
+changes is the agent-mode `config_error` line from `verify` and
+`verification prepare` for refusals of committed tree content that Git
+accepts:
+
+- **`next_actions[0].kind` moves from `edit` to `review`.** The action no
+  longer names `shipgate.yaml` as its `path`, and `next_action` reads
+  `Review: …` instead of `Edit …/shipgate.yaml`.
+- **The line gains `details`**, which no `config_error` line carried before:
+  `origin: "agents_shipgate"`, a `failure` of `unsupported_git_tree_entry`,
+  `uncontained_git_tree_link` or `git_tree_listing_unreadable`, and `path` when
+  one entry is refused. Every other `config_error` line is unchanged and
+  carries no `details`.
+- **A commit holding two spellings of the configured manifest** that a
+  filesystem merges gets a `review` that names both, in place of the `edit`.
+  It carries no `details`.
+
+`verify` without `--head` no longer refuses a commit for a path name that is
+not portable. It reads the checkout as it is, and the `--head` snapshot still
+refuses such a name. A name holding a backslash is the exception: no route can
+record it, so every `verify` refuses it as `git_tree_listing_unreadable`.
+The committed names these routes echo in `why` and `details.path` are shown on
+one line, with control characters escaped. A consumer that treated every `config_error` from these
+commands as "edit the manifest" should route on `details.origin` and
+`next_actions[0].kind`. See [`docs/errors.json`](docs/errors.json).
+
+---
+
+<a id="lock-family-redaction-1079"></a>
+
+## Migration Note: Unreleased — the capability lock family is redacted, and the digests it computes are taken over the redacted text (#1079)
+
+**What was wrong.** `report.json`, the packet, SARIF, the PR comment and
+`verifier.json` redact every secret shape, but the capability lock family was
+built from unredacted capability facts: `capabilities.lock.json` (from
+`capability export`, the MCP `shipgate.capabilities` tool and `verify`, with
+`base.capabilities.lock.json`), `capability-lock-diff.json` and `.md` (from
+`verify` and `capability diff`), and `capability-delta-attestation.json` and
+`.v2.json`. A key in a tool name, in its owner
+(`$.capabilities[].controls.evidence_owner`), a scope, an authority source or
+a source pointer was published verbatim in the lock, in the diff's `added[]`,
+`changed[].before`/`after` and `semantic_changes[].before`/`after`, and
+throughout both attestations. A lock read back from disk was republished as it
+was. Separately, text cut to a length before the publication-time redaction
+reached it lost, when a credential straddled the cut, the characters a rule
+needs, and the credential's head was published: the n8n HTTP tool's path hint
+(200 characters), the agent's `instructions.value_preview` from an OpenAI or
+Anthropic prompt file or an ADK instruction (500), skill-review excerpts
+(180), and the Python reader's expression text in a caveat (160) and its
+source-slot refusal rows (1,024). Git's diagnostic in a `verify` diff status
+(240) was bounded and never redacted at all.
+
+**What changes.**
+
+- **Every string the family publishes is redacted** where the lock is
+  assembled, by the rules `report.json` uses: each capability's identity,
+  effect, authority, controls, evidence, risk tags and semantic assessment,
+  the lock's `source` block and `cli_version`, the `base.path`/`head.path` of
+  a lock diff, and an attestation's `subject[].name`. Diff rows, semantic
+  changes and attestation records are built from those facts, so they carry
+  the redacted text.
+- **The digests the lock computes are taken over the redacted text.** Each
+  capability digest whose input redaction changed (`identity_hash`,
+  `binding_hash`, `authority_hash`, `control_hash`, `risk_hash`,
+  `evidence_hash`) is recomputed over the redacted text by the same recipe,
+  and the capability `id` (`cap_<identity_hash>`) follows it. The lock's
+  `semantic_capability_set_hash`, `evidence_set_hash`, `source_set_hash` and
+  `definition_set_hash`, and the payload's `subject.key`,
+  `capability_set_digest` and `evidence_set_digest`, are computed from those,
+  so a consumer that recomputes one from the published file agrees with it,
+  and `tools/verify-capability-delta.py` accepts both attestations.
+  `schema_hash` and the definition digests cover text no lock publishes and
+  do not move. The in-toto `subject[].digest` (`gitTree`, `gitCommit`) names
+  repository objects, not lock content, and does not move.
+- **Ids an adapter derives from source text are not digests of what the
+  file shows.** `identity.tool_id` (`tool_v2_…`) and
+  `semantic_assessment.identity.primary_observation_id` and
+  `observation_ids[]` (`obs_v1_…`) are digests the readers take, when they
+  read a tool, of its source text: the observation's locator, or the reviewed
+  binding that names it. They are kept as they are, because they are the
+  identity `report.json`, the packet and `verifier.json` carry too, and the
+  capability `id` is taken over them. A reader cannot recompute them from the
+  published file, and anyone who can guess the redacted text, such as a
+  low-entropy credential in a tool name, can confirm the guess against them
+  by dictionary. That was already so before this change, which also published
+  the text itself. A keyed id would close it; it is not part of this change.
+- **A lock read from disk is made publishable the same way**: a committed
+  `.agents-shipgate/capabilities.lock.json` written before this change, a
+  cached base lock and a `capability diff` input republish nothing they
+  carried, and an old lock and a fresh export of the same tools get the same
+  ids, so upgrading does not read as a reidentified capability. A lock with
+  nothing to redact reads back byte for byte, and a lock-level digest whose
+  input redaction did not move keeps its stored value.
+- **Two capabilities are never merged.** Redaction is many-to-one, so two
+  tools whose identities differ only inside a credential would redact to one
+  id, and a diff keys capabilities by id. Each capability in such a group
+  keeps the identity digest and id of its source text, which do not describe
+  the published text either: the lock shows two indistinguishable names, but
+  two capabilities. Only a caller whose `tool_id`s are taken from names
+  reaches this: the shipped readers' `tool_v2_…` ids hash the raw
+  observation, and `action_surface` rejects duplicate selectors. Its diff
+  rows are best effort. A fact's id is its source digest while a twin exists
+  and its redacted digest when it is alone, and pairing runs on the redacted
+  names, which the twins share, so a twin arriving or leaving can show as a
+  `reidentified` row or an owner change that did not happen.
+- **Redact, then cut.** Every site named above is redacted before it is cut,
+  and a cut never ends inside a `[REDACTED:…]` marker: a marker the bound
+  would split is dropped whole. When Git's diagnostic fills the 8 KiB
+  capture, its last, possibly cut, word is dropped before it is read. Two
+  places that bound already-redacted text no longer cut through a marker
+  either: the blocker title in `verify`'s headline (120 characters, and its
+  byte budget) and an evidence gap's subject in its one-line headline (120),
+  which had published half of one (`create_refund_x…_[REDACTED:op…`). A sweep
+  of `src/` for text cut to a length found no other text cut before the
+  redaction that publishes it.
+- **The privacy audit does not count these read-time redactions yet.**
+  Because the sites above now redact when the text is read, the report-time
+  pass finds `[REDACTED:…]` markers there and `privacy_audit` counts none of
+  them: for the same input, `redacted_occurrence_count` and `redacted_paths`
+  can be lower than before (a prompt file's
+  `agent.instructions.value_preview` row, a reader caveat's
+  `source_warnings[][]` row). Counting redactions made before the final pass
+  is [#586](https://github.com/ThreeMoonsLab/agents-shipgate/issues/586).
+
+**Who must act.** Rotate any credential a lock, lock diff or attestation
+published, and re-run `capability export` so the committed lock no longer
+carries it. For a capability whose identity text holds a secret shape, the
+published `id` and digests, the lock's `source_set_hash` and set hashes, and a
+lock diff's `base`/`head` hashes move once; a consumer that pinned one of
+those values re-pins it. A capability, or a lock, with nothing to redact keeps
+every byte. An n8n HTTP tool whose URL path holds a secret shape can show a
+different path hint, and so a different `annotations_hash` (one
+`definition_changed` row). A skill finding whose excerpt line holds a secret
+shape publishes a different excerpt and fingerprint, so code scanning may show
+its alert as new once. A consumer that compares
+`privacy_audit.redacted_occurrence_count` across versions can see it fall
+where one of these sites redacted something.
+
+**What does not change.** No schema or schema version, field, CLI flag, check
+ID, control state or contract version moves. `privacy_audit.rules_version`
+stays `0.2`: no rule changed, only where the rules are applied.
+`verification-input.diff` remains the exact bytes of the change.
+
+---
+
+<a id="held-restrictions-1036"></a>
+
+## Migration Note: Unreleased — a tightened deny or ask rule is not a widening, and a lifted denial is rated by what it restricted (#1036)
+
+**What was wrong.** A removed Claude Code `deny` or `ask` rule was kept only
+when Claude Code never consulted it, when it was a `!` carve-out, or when the
+source still declared it in another spelling. Replacing
+`deny: Bash(git push *)` with `deny: Bash(git *)`, or moving
+`Bash(git push *)` from `ask` to `deny`, denies at least as much, yet `diff`
+printed `low removed deny: Bash(git push *) → gone … 1 widening`, `verify`'s
+host comparison and drift named `deny_rule_removed`, and `check` returned
+`require_review`, with `SHIP-HOST-BOUNDARY-PERMISSION-DENY-REMOVED` for the
+deny. `WebFetch(domain:*)` was read as a scoped argument, so `WebFetch` →
+`WebFetch(domain:*)` was a `narrowed` change with no widening and `check`
+allowed it, although the `domain:` form also opens the sandbox to every host. Every deny and ask grant
+is rated `low`, and a row was rated by its grant, so a removed `deny: Bash(*)`
+printed `low` and sorted last. And every `additionalDirectories` row read
+`additional_path` before or after, in text and `--json`.
+
+**What changes.**
+
+- **Held restrictions.** One predicate in the rule model
+  (`restriction_holder`, `core/claude_permission_rules.py`), read by drift's
+  `expansion_signals`, the rows of `diff`, `verify` and `check`, and `check`'s
+  violations: a removed `deny` rule is held when a `deny` rule the same
+  settings source still declares matches everything it matched, and a removed
+  `ask` rule when a `deny` or `ask` rule of that source does. "Matches
+  everything" is the same text, the same documented spelling or a decided
+  lattice `subsumes(…) is True`; an undecided pair holds nothing, and neither
+  does a carve-out, a rule Claude Code never consults, a padded rule, another
+  tool's rule, or a rule a `!` rule of its own list could except paths from. A
+  held removal is a row with `expands: false` and the `why` `removes this deny
+  rule; deny: Bash(git *), which this source still declares, matches
+  everything it matched, so no denial is removed` (`… so what needed
+  confirmation is now denied` for an ask rule a deny rule holds; `check`'s
+  redacted rows name no rule). It earns no `deny_rule_removed` or
+  `ask_rule_removed` signal and no `SHIP-HOST-BOUNDARY-PERMISSION-DENY-REMOVED`,
+  and a settings file whose change only does this is `host_settings_narrowed`,
+  whose message now ends `no deny or ask restriction is lifted`. A held rule
+  is not a lifted restriction an added allow rule of its tool could reach
+  past, so such an addition an allow rule of the base covers stays covered
+  (#941).
+- **Still lifted.** A deny rule replaced by an `ask` rule, a narrower deny, a
+  cover the lattice cannot decide (`Read(./secrets/**)` over
+  `Read(./secrets/a.txt)`), and a rule moved to another settings source. The
+  two project files are not read in the same sessions
+  (<https://code.claude.com/docs/en/settings>, read 2026-11-08): a cloud
+  session reads `.claude/settings.json` and not `.claude/settings.local.json`,
+  and a session started in a subdirectory reads the local file from the
+  repository root and the shared file from where it started. User and managed
+  settings are one machine's. A rule in another source therefore never holds
+  one, whatever its text.
+- **`WebFetch(domain:*)`.** The lattice reads it as the whole tool. Its allow
+  grant is `wildcard: true`, `execute`/`high` (it was `false` and `medium`),
+  its row reads `matches every target of this kind, without a prompt`, and
+  adding it raises the blocking `SHIP-HOST-BOUNDARY-PERMISSION-WILDCARD-ALLOW`,
+  as adding a bare `WebFetch` does, where it raised `…-ALLOW-EXPANDED`. A bare
+  `WebFetch` and a `domain:` rule no longer cover each other, because only the
+  `domain:` form adds its domain to the sandbox's allowed or denied list. So
+  `WebFetch` → `WebFetch(domain:*)` is a widening and no longer `narrowed`, an
+  added `WebFetch(domain:example.com)` beside an allowed `WebFetch` is a
+  widening where it was covered, and `deny: WebFetch(domain:example.com)` →
+  `deny: WebFetch` lifts a denial. `domain:*` still covers every other
+  `domain:` rule; any other domain wildcard (`*.example.com`, or `example.*`,
+  which does not match `example.evil.com`) is undecided, where a trailing `*`
+  was read as a text prefix.
+- **Severity.** A row that lifts a restriction (a removed deny or ask rule
+  nothing holds, or a carve-out that now excepts paths from a rule the base
+  declared) has the `severity` an allow rule of the same text is rated at, a
+  carve-out the rating of the paths it excepts, and never below `medium`: a
+  removed `deny: Bash(*)` is `critical` and sorts first, `deny: WebFetch`
+  `high`, and `deny: Read(./.env)` and `ask: Bash(git push *)` `medium`. An
+  added restriction and a removal that lifts nothing keep the grant's `low`.
+  Severity orders rows and the review block; it moves no `expands`,
+  direction, signal or `check` decision.
+- **Additional directories.** An `additional_path` row's `before` or `after`
+  is the directory as the reader publishes it (`../shared`, `~/notes`,
+  `<external-path:…>`), and its `why` says the agent reads files there without
+  a prompt.
+
+**What does not change.** No schema version, field, CLI flag, check ID or
+contract version. Grant ids and `config_sha256` are unchanged, and so is every
+grant's `risk` except an allow `WebFetch(domain:*)`'s. A host-grants baseline
+saved by 1.3.0 loads and compares.
+
+**Who must act.** A saved baseline holding an allow `WebFetch(domain:*)` reads
+it as one `changed` row with no expansion signal on the first drift after
+upgrading, as #824's launcher re-rating did; re-save it with
+`audit --host --save-baseline`. A change that adds `WebFetch(domain:*)` now
+blocks in `check`. A consumer that sorts or filters host rows by `severity`
+sees lifted denials above `low`; one that matches `additional_path` in a row
+cell, or the old `host_settings_narrowed` message, reads the new text.
+
+---
+
+<a id="workflow-job-scoped-widening-1011"></a>
+
+## Migration Note: Unreleased — a workflow token widened outside every agent job is not counted as what the agent may do (#1011)
+
+**What was wrong.** A workflow whose agent job (`analyze`, running
+`anthropics/claude-code-action` with `contents: read` and `issues: read`)
+gained a sibling job that runs no agent (`publish`, `issues: write`,
+`run: echo …`) printed `1 change(s), 1 widening what the agent may do (⚠).`,
+and the Claude Code Stop hook listed the row under "These rows widen what the
+agent can do". The job cells and the #823 note were accurate, and the
+workflow's token declaration did widen, but the agent job's token was
+byte-for-byte unchanged, so the aggregate claim was stronger than the job-level
+facts it summarized.
+
+**What changes.**
+
+- **One predicate.** `workflow_widening_outside_agent_jobs`
+  (`core/host_grants.py`), read by the rows of `diff`, `verify` and `check`,
+  places a widened workflow change outside every agent job only when all of
+  these hold:
+  - both sides publish their job contexts (a legacy grant names its write
+    scopes and nothing about jobs);
+  - the change's only expansion signal is `workflow_write_*`: it gains no
+    `pull_request_target`, inherited secret or agent widening rule;
+  - no job may write every scope (`write-all`), and no step reference moved
+    between jobs;
+  - every gained write scope is in a job where this audit finds no agent
+    launch, read or unread, no reusable workflow call and no unreadable
+    steps, on either side; and
+  - every job where it finds one of those is on both sides, declares its
+    token explicitly, and kept the same declaration, effective write scopes
+    and reusable call.
+
+  Anything else keeps the change the agent's: a scope the agent job gains, or
+  inherits from the workflow's `permissions`; a job with an unread `run:` agent
+  step or a reusable call that gains one; an agent job on repository defaults,
+  or new in the change. A reusable call counts as a possible agent job even
+  when its callee was read, because the engine reads a callee's permissions,
+  not its steps. A workflow in which this audit finds none of those in any job
+  is placed the same way.
+- **The row.** Such a row's `why` names each job that gained scopes and which
+  (`publish gained the write scope issues, and this audit finds no agent
+  launch or reusable workflow call in that job`), names each job where it
+  finds one and that kept its token (`analyze (agent launch) kept its token`),
+  and holds the clause `widens a workflow job's token outside any agent job`,
+  before the #823 note. The clause is a whole `; ` clause of `why`, as
+  `authority direction is unknown` is (#820), and is
+  `capability_diff_rows.OUTSIDE_AGENT_JOBS`.
+- **`diff`'s summary.** Such a change is counted apart:
+  `1 change(s), 1 widening a workflow job's token outside any agent job (⚠).`,
+  and with both kinds `2 change(s), 1 widening what the agent may do, 1
+  widening a workflow job's token outside any agent job (⚠).` The two counts
+  add up to `review.summary.widenings`, which still counts every change that
+  `expands`.
+- **The Stop hook.** It still announces such rows, once, as widenings, under
+  their own heading: `These rows widen a workflow job's token outside any
+  agent job:`, after the widenings of what the agent can do and before the
+  rows of unknown direction. A hook script rendered by an earlier release
+  lists them with the agent's widenings until it is re-rendered.
+
+**What does not change.** The row's `direction` (`widened`), `expands`,
+severity and cells, the drift `expansion_signals`, `check`'s decision and
+violations, `verify`'s gates and control state, saved baselines and grant ids.
+No JSON field, schema or contract is added, and `review.summary` keeps its
+three numbers. The PR comment and the review question already said "declared
+capability change" and are unchanged. That this audit finds no agent launch in
+a job is not that no step of it starts an agent, and nothing here says what
+the job that gained the scope does with its token.
+
+**Who must act.** A script that read "widening what the agent may do" out of
+`diff`'s text should read `review.summary.widenings` and each change's
+`expands`, and the clause in `why` to tell the two kinds apart. Re-render an
+installed Stop hook with `agents-shipgate install-hooks --target claude-code
+--write` for its new heading.
+
+---
+
+<a id="check-hook-declared-policy-packs-1128"></a>
+
+## Migration Note: Unreleased — check and the hook protect a declared policy pack (#1128)
+
+**What was wrong.** After #1075, only PR-time `verify` knew which files a
+manifest binds as policy packs. The local loop classified with the trust-root
+table alone. `shipgate check` answered `allow` for a change that edited nothing
+but a pack declared outside `policies/**`, such as
+`vendor/shipgate-policies/org-release.yaml`, while the same edit to
+`policies/org.yaml` got `require_review`. The Claude Code PreToolUse hook let a
+coding agent edit that pack without asking. And `verify`'s boundary assessment
+published `SHIP-AGENT-BOUNDARY-PROTECTED-SURFACE-UNCLASSIFIED` for the
+`policies/` file but not for the vendored one.
+
+**What changes.**
+
+- `check`, the CLI and the `shipgate.check` MCP tool, routes a changed file
+  that the base or head manifest declares in `checks.policy_packs` as it
+  routes `policies/**`: `BOUNDARY-PROTECTED-SURFACE-UNCLASSIFIED`,
+  `require_review`, `medium`. Paths resolve through
+  `core.trust_roots.manifest_policy_pack_paths`, the function `verify`'s
+  trust-root classification uses: lexically, against the manifest's
+  directory, in-repository only. A changed path matches as `verify` matches
+  its configured inputs, normalized and ignoring ASCII case. No structural
+  shortcut clears such a row.
+- The base's declarations come from the configured manifest exactly as
+  committed at the base ref (`--base`, or the base `check` detects), read as
+  `verify` reads its base manifest. So a change that drops a declaration and
+  edits the pack still needs a human. A provided `--diff`, and the MCP tool,
+  name no commit: the working tree's manifest alone declares packs there, and
+  no Git process runs.
+- `verify`'s boundary assessment receives the same packs. A vendored pack
+  edit now publishes the `host_boundary` finding beside
+  `SHIP-VERIFY-TRUST-ROOT-TOUCHED`, as a `policies/` edit already did.
+- The installed hook asks before an `Edit`, `Write` or `MultiEdit` of a pack
+  the configured manifest declares, in the working tree or at the configured
+  `--base`. The approval memory, the PostToolUse nudge and the Stop hook's
+  protected-path test include those packs too. The hook reads a manifest with
+  `agents-shipgate org policy-packs --json`, from a private copy of the bytes.
+  It does so only when the manifest can name a pack: it contains
+  `policy_packs`, or a backslash, which is how an escape could spell the key.
+  It reads each version once and keeps the answer in the hook state file
+  under `declared_policy_packs`. If the CLI cannot read a manifest that names
+  `policy_packs`, every file that manifest names is protected. A CLI that
+  does not start is asked again on the next event.
+
+**Evidence and fingerprints.** The row records `trust_root_class: policy` only
+where the trust-root table does not classify the path, as it records
+`manifest` for a custom-named manifest and `policy` for a custom `--policy`
+file. That keeps a gate-governing row out of the graded agent band. A
+`policies/**` row is byte-identical, with or without a declaration. A newly
+covered pack publishes a new row with a new fingerprint.
+
+**What does not change.** No schema, contract, rule ID, check ID, action,
+severity or `trust_root_class` value is added. `preflight` and
+`scan --changed-files` still classify with the trust-root table alone.
+
+**Who must act.** Re-run `agents-shipgate install-hooks --target claude-code
+--write` to update the hook script. A coding agent that edits a vendored pack
+now meets the same human stop locally that it met at the pull request.
+
+---
+
+<a id="checkout-packaged-default-policies"></a>
+
+## Migration Note: Unreleased — a source checkout evaluates the packaged default policies (#1133)
+
+**What was wrong.** A wheel carries the default boundary policies under
+`agents_shipgate/_meta/policies/`, copied from `policies/*.shipgate.yaml` by
+the force-include in `pyproject.toml`. A source checkout, an editable install
+and the `./shipgate` launcher have no `_meta/`, and their loaders fell back to
+the in-code rules there instead. On a workspace with no policy file they
+reported policies `codex-boundary-default` and `host-boundary-default` where
+the 1.1.0 through 1.3.0 wheels report `codex-boundary` and `host-boundary`.
+The boundary result's `policy_set_sha256` was `5ad04b64…` against the wheel's
+`480e1cec…`, and `mcp audit` reported policy version `builtin` against the
+wheel's `1`. The in-code `CODEX-POLICY-WEAKENED` recommendation also differed
+from the shipped one, as it had since #196. A comment said the two came from
+one rule union, but nothing generated or compared them.
+
+**What changes.**
+
+- A checkout loads the repository file each packaged policy is copied from.
+  The mapping is the force-include table `verification_identity` already
+  projected for engine identity, now kept once in
+  `agents_shipgate.core.wheel_layout` and checked against `pyproject.toml`.
+  An installed wheel reads only its own `_meta/` copy, as before, and falls
+  back to the in-code rules when that copy is missing.
+- The in-code `CODEX-POLICY-WEAKENED` recommendation now reads as the shipped
+  policy does: "Restore the stricter policy or get human approval before
+  weakening the local boundary gate." The in-code rules state every field of
+  each shipped rule, and `tests/test_packaged_default_policies.py` keeps them
+  so. The policy's own identity is the one documented difference: the in-code
+  rules keep the ids `codex-boundary-default` and `host-boundary-default`, and
+  `mcp audit` keeps version `builtin`, so a result still says when no policy
+  file was read.
+
+**What a wheel reports differently.** Its default output does not change. On
+a workspace with no policy file it reports `codex-boundary`, `host-boundary`
+and policy set `480e1cec…`, and the published 1.3.0 wheel reproduces the
+regenerated `tests/golden/codex_boundary_result/` files. A run that takes
+`CODEX-POLICY-WEAKENED` from the in-code rules reports the shipped
+recommendation instead of "Do not weaken Shipgate policy to pass the gate;
+restore the stricter policy or get human approval." That rule's text is part
+of the codex policy snapshot, so the codex `policies[].snapshot_sha256`,
+`policy_set_sha256` and `audit_id` of such a run move too. Two kinds of run do
+this:
+
+- An explicit `--policy` that is missing or invalid. The policy set moves from
+  `5ad04b64…` to `2b061ec2…`.
+- A policy file that does not state the rule's recommendation, such as a copy
+  of `policies/templates/agent-boundary-default.shipgate.yaml`, which names
+  rule ids only. In 1.3.0 such a workspace and one with no policy file
+  reported different text for the same rule.
+
+**What does not change.** No schema, contract version, control state,
+decision, risk level, policy id, rule id or check ID moves. The frozen
+`shipgate.codex_boundary_result/v2` projection keeps its shape.
+
+**Who must act.** No configuration changes. A consumer that stored an
+`audit_id` or `policy_set_sha256` from one of the runs above sees a new value
+for the same input once. A contributor's `./shipgate` and an editable install
+now report the policy digests a released wheel reports.
+
+---
+
+<a id="lexical-advisories-1035"></a>
+
+## Migration Note: Unreleased — keyword evidence no longer blocks or gaps three checks, and stale-manifest checks read the catalog (#1035)
+
+**What was wrong.** Three checks turned weak evidence into verdicts or harmful
+patches.
+
+- `SHIP-ACTION-EFFECT-ESCALATED` compared the conservative effect, which
+  counts keyword risk hints, and blocked as `critical` with
+  `protocol_structure` support. Rewording a reviewed `write` tool's
+  description to "the customer gets an email" moved a `passed` base to
+  `blocked`, with or without `--no-heuristics`.
+- `SHIP-SCOPE-PROHIBITED-TOOL-PRESENT` matched by substring, so `or` matched
+  "priority", "for" and "order". Adding "for a customer" to a description
+  raised a non-waivable gap: `passed` became `insufficient_evidence`, and
+  neither `checks.ignore` nor `--no-heuristics` cleared it.
+- The stale-manifest checks compared policies, suppressions and risk overrides
+  with the proven-reachable tools only. On
+  `samples/large_multi_framework_agent` (63 catalog tools, none proven
+  reachable) they called `create_refund`, `terminate_account` and
+  `crm.delete_customer_data` missing, with `confidence: high` removal patches
+  that a default `apply-patches --apply` would apply, deleting their approval,
+  confirmation and idempotency policies.
+
+**What changes.** The owner ruling on #1055 (Option A: lexical heuristics
+never move the verdict) is applied to these checks through one in-process
+catalog flag, `advisory_when_policy_ineligible`. It is not catalog wire
+surface and is absent from `docs/checks.json`.
+
+- **Effect escalation.** It blocks only when the head effect can drive hard
+  controls and a policy-eligible claim places it above the base effect. An
+  escalation that only wording supports is a `medium`, non-blocking finding
+  with `provenance_kind: keyword_heuristic` and the claims' real bases
+  (`inferred_keyword`). That finding raises no evidence gap and is never a
+  blocker or review item, so it adds nothing to the verdict, and
+  `--no-heuristics` filters it. Other checks can still read the same keyword:
+  on the #1035 reproduction (a reviewed `write` tool whose description gains
+  "the customer gets an email") `--diff-from` moves `blocked` to
+  `review_required`, not to `passed`, because `SHIP-MCP-PERMISSION-EXPANDED`
+  reports the keyword-driven capability change as a review item, and the head
+  scan alone is `insufficient_evidence` from the keyword effect claim's
+  `mixed_policy_evidence` gap. Both are the remainder of #1055. An escalation
+  backed by other non-authoritative evidence, such as a protocol default,
+  raises an evidence gap as before.
+- **Safeguard removal.** It blocks only when the action's effect can drive
+  hard controls. Otherwise it is a `medium` advisory under the same rule. A
+  removed `rollback` is `critical` only when `destructive` is established.
+- **Prohibited actions.** The match compares whole-word stems, never
+  substrings. The tool's name and description must share at least two words
+  with the prohibited action, and one of them must be the action's verb.
+  - **The action's verb.** Every listed action verb the action contains,
+    adjacent or not ("delete, export or share customer data"). A noun that
+    names one counts as that verb ("Prevent **deletion** of customer data").
+    Only when there is none does the leading word count ("tweet"). So "Customer
+    data must never be **exported**" needs `export`, and a shared subject
+    ("customer", "data") is never enough.
+  - **The tool's side** is every word of its name (split on punctuation and
+    camelCase) and description, wherever the verb sits: "Permanently delete
+    customer records", `records.bulk_delete`.
+  - **Synonyms** come from an explicit table, applied to every word on both
+    sides: delete/purge/remove/erase/wipe/destroy, update/modify/edit/change,
+    buy/purchase, execute/run, terminate/close, create/issue/make,
+    share/disclose, plus nouns that name an action (deletion, approval,
+    payment, …). "shut down" reads as `shutdown` and "e-mail" as `email`.
+  - **More connectives are stopwords:** `or`, `in`, `of`, `on`, `by`, `never`,
+    and others.
+  - **Qualifier clauses.** Words after `without`, `unless`, `except` or
+    `outside` are not part of the action. When a tool's name contains *every*
+    word of a `without` clause, the tool is that safeguard, and the word
+    comparison is skipped for it: `send_email_preview` against "send external
+    email without preview". The risk-tag rules still run for it. A tool that
+    shares only part of the clause is still compared:
+    `crm.send_customer_email` against "send email without customer consent".
+
+  A match is a `medium`, non-blocking advisory finding (`default_severity`
+  `high` → `medium`), never an evidence gap.
+- **Advisory framing.** A lexical advisory is labelled
+  `Advisory (lexical evidence, does not gate)` in its `misalignments[]` entry,
+  which is listed after every gating one, suggests no scenario, and is no
+  longer counted in `capability_facts[]` (which tools are selected, their
+  `control_status`, `related_findings`). The packet's evidence matrix lists it
+  as a note, not a missing control, so it changes no row's `evidence_present`.
+- **Stale manifest entries.** An entry naming a catalog tool whose binding is
+  not established is reported as such, with `evidence.issues:
+  ["binding_not_established"]`, a manual keep-the-entry patch and
+  `suggested_patch_kind: manual`. It never gets a `remove_pointer` patch. An
+  entry naming a tool absent from the catalog is unchanged, evidence and
+  fingerprint included.
+
+**What does not change.** No check ID is added, removed or renamed. The
+blocking conditions only narrow, as [Check IDs](#check-ids) allows. The
+prohibited-action matcher both narrows and widens.
+
+- **It narrows.** It drops substring false matches. One is a word inside
+  another word: `or` in "priority", "order", "for". Another is an overlap with
+  no shared verb: "for a customer", or "Customer data must never be exported"
+  against a tool that adds a comment with customer data. It also drops a tool
+  named for the whole `without` safeguard (`send_email_preview`). On the
+  review probes, every other match `origin/main` made is kept.
+- **It widens.** It catches inflections and synonyms the substring match
+  missed: `cancel orders` against `cancel_order`, `terminate accounts` against
+  `terminate_account`, `issue refunds` against `stripe.create_refund`, and
+  "Prevent deletion of customer data".
+- **Known false positives.** It still matches some tools that share the verb
+  and an unrelated word, all as advisories.
+  - Homographs, some through the synonym table: "issue refunds" against
+    `github.create_issue` (a GitHub issue *about* refunds), or against
+    `jira.comment_on_issue`.
+  - A generic shared noun: "close customer accounts" against `close_ticket`
+    ("Close a customer's support ticket"), "remove users" against
+    `remove_label`, "purge backups" against `delete_draft` ("…a draft note
+    about backups").
+
+  A `checks.ignore` entry with a reason silences one. Recall is preferred
+  because a miss leaves the check with no output at all.
+
+Every match it adds is an advisory that cannot move the verdict. A
+policy-eligible escalation blocks as before, with the same evidence, support
+and fingerprint. No schema, contract or control state moves.
+
+**Who must act.** Nothing is required. A pipeline that relied on a
+keyword-only escalation blocking, or on a prohibited-action word match making
+the run `insufficient_evidence`, should declare the effect under
+`action_surface.actions[].effect` (a reviewed escalation blocks) or read the
+advisory findings. Two kinds of baseline entry rotate once and reappear as new
+findings:
+
+- stale-manifest findings about catalog tools, which carry the corrected
+  statement and a new `evidence.issues`;
+- a removed-`rollback` `SHIP-ACTION-SAFEGUARD-REMOVED` on an action whose
+  `destructive` effect only a keyword supplied. It still blocks when the
+  action has an established effect, but its `change.severity` is now `high`
+  instead of `critical`, and that value is part of the fingerprinted evidence.
+
+The keyword gaps that remain (a risk-hint effect claim above a reviewed
+declaration, `SHIP-SCHEMA-BROAD-FREE-TEXT`, `SHIP-SCOPE-TOOL-OUTSIDE-PURPOSE`,
+and others) and `SHIP-MCP-PERMISSION-EXPANDED` on a keyword-driven capability
+change are the rest of #1055.
+
+---
+
+<a id="action-hardening-1032"></a>
+
+## Migration Note: Unreleased — the Action refuses unknown check-run policies and engines before 1.0.0, installs into a hash-locked environment of its own, and updates only its own comment (#1032)
+
+**What was wrong.** The GitHub Action failed open on its inputs and installed
+an unlocked closure:
+
+- `check_run_policy` mapped any value it did not know to `advisory`. The
+  underscore typo `require_mergeable` turned a `human_review_required` verdict
+  into a passing `neutral` check, and under `blocked-fails` a run that wrote no
+  `verifier.json` was `neutral` too.
+- The PR comment step, and the application-mode one, updated the first comment
+  that started with its marker, whoever posted it.
+- The engine and its dependencies were installed with plain pip, unconstrained
+  and with build isolation on, into the runner's Python, and `setup-python`
+  exported that Python to the caller's later steps.
+- `shipgate_version` accepted any version. The outputs step imports what
+  `1.0.0` introduced, so `0.15.0` ran the scan and then failed that step with
+  an `ImportError` and empty outputs.
+
+**What changes.**
+
+- `check_run_policy` accepts `advisory`, `blocked-fails` and
+  `require-mergeable`, ignoring letter case and surrounding space; empty is
+  `advisory`. With `check_run: true`, any other value fails the
+  `Validate Agents Shipgate check-run policy` step before the scan, naming the
+  hyphenated spelling when the value was an underscore typo of one.
+- Under `blocked-fails` and `require-mergeable`, a run with no readable
+  `verifier.json`, or with no `merge_verdict`, concludes `failure`, and the
+  check's summary says which of the two it was. `advisory` still concludes
+  `neutral` for it.
+- **`verify_mode: scan` with `blocked-fails` or `require-mergeable` is refused
+  in that same validation step.** Both policies are defined on the merge
+  verdict and `can_merge_without_human` that `verify` writes to
+  `verifier.json`; `scan` writes only `report.json`. Before this change the
+  pair concluded `neutral` on every run, which is the fail-open above; with
+  only the missing-verdict rule it would conclude `failure` on every run, a
+  passed scan included. Mapping `report.json`'s release decision onto a merge
+  verdict in the Action would be a second derivation of what `verify` decides,
+  so the combination is refused instead, naming `verify_mode: verify` and
+  `check_run_policy: advisory` as the two ways out. `scan` with `advisory` is
+  unchanged.
+- The comment steps update a prior comment only when its author is the `Bot`
+  `github-actions[bot]`. Any other comment carrying a marker is left alone and
+  the step posts its own.
+- Every install route creates a virtual environment at the fixed path
+  `$RUNNER_TEMP/.agents-shipgate-action/venv` from the `setup-python`
+  interpreter, installs `constraints/action-runtime.txt`
+  into it with `--require-hashes`, then the engine with `--no-deps`. The
+  source route also installs `constraints/build-backend.txt` and builds with
+  `--no-build-isolation`. The lock is the runtime half of `constraints/dev.txt`,
+  at the same versions and hashes. Nothing is installed into the runner's
+  Python, so a package the caller's earlier steps installed there is never
+  upgraded or downgraded by the lock's exact pins. An empty or relative
+  `RUNNER_TEMP` is refused rather than letting the environment land in the
+  checkout.
+- The installer owns `$RUNNER_TEMP/.agents-shipgate-action` and marks it with a
+  `CREATED-BY-AGENTS-SHIPGATE-ACTION` file. A directory carrying that marker,
+  from an earlier run, is removed and created again, so a stale environment is
+  never reused. Anything else at that path (a directory without the marker, a
+  file or a link) is refused with an error and left as it is, never deleted.
+- The path is fixed because it is part of the engine's identity: a
+  dependency's console script names the environment's interpreter on its first
+  line, its hash is in that dependency's `RECORD`, and `dependency_set_sha256`
+  hashes `RECORD`. A path that changed per run would change
+  `engine_requirement_id`, and with it `request_id`, `decision_id` and the
+  receipt identities, on every run, breaking same-inputs-same-identities,
+  base-cache reuse and the authorized-execution engine check. On one runner
+  image the identity is the same from run to run. It differs from the identity
+  the same engine reports when installed into the runner's own Python, as it
+  did before for any two different interpreters. Release Engine Smoke installs
+  its local half at the same path, so its two halves still compare equal.
+- `setup-python` runs with `update-environment: false`. The Action's steps call
+  the environment's interpreter and console scripts by path. Only a directory
+  holding the `agents-shipgate` and `shipgate` commands is added to `PATH` for
+  the job's later steps, and the new `cli_path` output names the command; the
+  environment's `python` and `pip` are not on `PATH`, and the job's
+  `pythonLocation` and the other variables `setup-python` exports stay the
+  caller's own.
+- `shipgate_version` must name one exact release, `1.0.0` or later (a leading
+  `v` is accepted). A range or wildcard fails the install step with
+  `shipgate_version must name one exact release such as 1.0.0, not '…'`; an
+  older release fails it with `version skew: shipgate_version … is older than
+  this Action supports`. Both happen before an environment is created or pip
+  runs. An engine whose declared requirements the lock does not meet, as
+  `pip check` reports, fails the install step as a version skew too. A
+  `shipgate_wheel` below `1.0.0` is refused.
+
+**What does not change.** No input is added, renamed or removed, and no
+output is renamed or removed; `cli_path` is the one output added. No schema,
+contract version, check ID, exit code or merge verdict moves. The `advisory`
+policy, the default, maps verdicts as before, and the Check Run's conclusion
+still mirrors the verdict rather than replacing the release gate. A later
+`run: agents-shipgate …` step, as `docs/integrations.md` shows, still finds
+the command.
+
+**Who must act.**
+
+- A workflow whose `check_run_policy` is misspelled now fails: use one of the
+  three documented values.
+- A workflow that sets `verify_mode: scan` with `check_run_policy:
+  blocked-fails` or `require-mergeable` now fails before the scan: use
+  `verify_mode: verify` (the default) to keep the policy, or
+  `check_run_policy: advisory` to keep the scan.
+- A workflow that pins `shipgate_version` below `1.0.0` now fails at install
+  with a version-skew message: move it to `1.0.0` or later, or pin the Action
+  itself to the tag of the release that engine came from.
+- A `shipgate_version` that is not one exact release, such as `1.*`, `1.3.*`
+  or `1.3.0,<2`, used to install whatever pip picked and now fails at install
+  with "must name one exact release": name the release, for example `1.3.0`.
+- A later step that ran `python` or `pip` and relied on the Action having set
+  up 3.12 needs its own `actions/setup-python`. A later step that runs
+  `agents-shipgate` or `shipgate` needs nothing.
+- A later step in a job that set up Python 3.12 itself, and then ran
+  `python -m agents_shipgate …` (the form `AGENTS.md` documents) or imported
+  `agents_shipgate`, found the engine the Action had installed into that same
+  Python. It now fails with `ModuleNotFoundError`, because the engine is in the
+  Action's own environment. Run the `agents-shipgate` command the Action put on
+  `PATH` (or the `cli_path` output) instead, or install the engine into that
+  Python yourself.
+- A record that compared an Action run's `engine_requirement_id` (and the
+  identities derived from it) with one from an earlier Action release, or with
+  `verify` run in the runner's own Python, sees a new value once: the engine
+  now runs in its own environment.
+- A workflow that installed packages into the runner's Python before the
+  Action and expected the Action's engine to see them, such as check plugins
+  enabled with `AGENTS_SHIPGATE_ENABLE_PLUGINS=1`, no longer has them loaded:
+  the engine runs in its own environment, which holds only the locked closure.
+- Two `uses:` of the Action in one job share `$RUNNER_TEMP/.agents-shipgate-action`:
+  the second recreates the environment, so after it the first invocation's
+  `cli_path`, and the `PATH` entry both added, run the second invocation's
+  engine. A step that needs the first engine must run before the second
+  invocation.
+- A job that keeps its own files at `$RUNNER_TEMP/.agents-shipgate-action`
+  now fails the install step, with those files untouched: move them elsewhere.
+- A workflow that passes a `github_token` for a user or another app gets a new
+  PR comment on every run, since only `github-actions[bot]`'s comment is
+  updated in place.
+
+---
+
+<a id="check-run-evidence-1165"></a>
+
+## Migration Note: Unreleased — only a result this run validated is published (#1165)
+
+**What was wrong.** With `check_run: true`, the payload step read
+`verifier.json`, `report.json`, `report.sarif` and `pr-comment.md` from the
+output directory as plain JSON and text, and both it and the step that creates
+the check ran under `always()` with nothing tying them to the outputs step,
+which validates the verification receipt (#1022). A run whose CLI stopped
+before it published a verification result, or whose directory the outputs step
+refused (a receipt missing or altered, an artifact set from an earlier run),
+could still post a `success` check, `require-mergeable` included, while the job
+and the verifier's own result said otherwise. The PR comment, annotations,
+attestation and org bundle steps read the same directory with no tie to this
+run either. The check step now posts only the payload this run built.
+
+**What changes.**
+
+- **One validation.** Every step that publishes from the output directory
+  reads it through the outputs step's own validation, `validate_evidence` in
+  `scripts/github_action_outputs.py`: the receipt over every artifact it
+  binds, this run's report, verifier and verify-run identities against it, and
+  the control projection. No second version list or validator is added.
+- **Bound to this run.** A run completed when its CLI exited `0` or `20`
+  (`STABILITY.md` § Exit codes); `20` is the configured gate failing on a
+  decision the run reached. Every other code, and none, is a run that did not
+  complete. After a run that completed, a receipt counts only when the
+  verification plan it binds names the evaluated workspace's repository and
+  the commit the run step's `--head` resolves to, read with the engine's own
+  Git helpers. After a `verify_mode: scan` run, a `verifier.json` in the
+  directory is an earlier run's, since `scan` writes none, and the directory
+  is refused: a scan of several manifests writes each report beneath it and
+  leaves its top level as it found it.
+- **A run that completed:** the outputs step publishes as before when the
+  directory validates, and fails with empty outputs when it does not. Its
+  internal `evidence` output is `validated`.
+- **A run that did not complete publishes nothing read from the directory.**
+  - The outputs step fails with empty outputs when the directory holds a
+    receipt or `report.json`, or a `verifier.json` with a merge verdict other
+    than `unknown`, a decision or release decision, or merge authority,
+    whatever version it names, or one that does not validate.
+  - Otherwise it publishes fixed values, the same for every such run: an
+    empty `status`, `decision` and identities, zero counts, every artifact
+    path empty, `merge_verdict` `unknown`, `can_merge_without_human` `false`,
+    `agent_control_state` `human_review_required` with
+    `agent_controller_must_stop` `true`,
+    `agent_controller_completion_allowed` `false` and a fixed reason, and
+    `evidence` `no_result`. Its step summary is a fixed line saying the run
+    has no validated result. The engine's own reason and next step for its
+    failure are in the run step's log.
+- **The Check Run** for a run without `evidence=validated` states no merge
+  verdict: `failure` under `blocked-fails` and `require-mergeable` and
+  `neutral` under `advisory`, titled `merge_verdict: unknown (no validated
+  result)`, with the reason and nothing from the output directory. For a run
+  that did not complete the reason is a fixed sentence naming the CLI's exit
+  code. `success` also needs the terminal receipt the outputs step validated and
+  published as `receipt_id` in this job, whose own outcome passes the policy
+  too, so a verdict no receipt binds no longer passes a check.
+- **The payload** is written as a new file at its path, and its SHA-256 goes
+  to the payload step's internal `payload_sha256` output. The step that
+  creates the check runs only when that output is set and posts only a file
+  with that digest; otherwise it creates no check and fails.
+- **Annotations** are emitted only for `evidence=validated`.
+- **The PR comment** posts `pr-comment.md` only for `evidence=validated`. For
+  any other run it posts, in the same place, a short note that the run has no
+  validated verification result, so an earlier run's review does not stay up
+  as this one's. The application comment is unchanged.
+- **The files the Action's own steps write** (`attestation.json`,
+  `org-evidence-bundle.json`, `host-grants.json`, `org-status.json`,
+  `check-annotations.json` and `check-run-payload.json`) are removed from the
+  output directory by the run step before the CLI runs, as the CLI clears the
+  files it writes. Any of them there afterwards is this use's, so a second use
+  of the Action, or a reused workspace, never names, uploads or posts an
+  earlier use's.
+- **The attestation and org bundle** steps, which run before the outputs step,
+  ask the same validation (`github_action_outputs.py --check-evidence`) and
+  are skipped, with a message, unless the run completed and validated.
+- **The uploaded report artifact** is still the output directory. For a run
+  without a validated result it is kept for diagnosis only: nothing in it is
+  validated as that run's result.
+- **The output directory is checked before anything touches it.** Before the
+  run step removes the Action's own files or runs the CLI, it applies the
+  verifier's own output-directory checks (`github_action_outputs.py
+  --check-output-directory`), in `scan` mode too. An `output_dir` that is the
+  workspace root or an ancestor of it, is not a directory, is reached through
+  a link inside the checkout, overlaps the manifest, `baseline`, `diff_from`,
+  `registry_path` or a policy pack, lies inside `.git`, or holds repository
+  content by the rule `verify` refuses an output directory by (files
+  committed there, staged or untracked files that are not Shipgate artifacts,
+  a trust root; with engine `1.0.0`, which predates that rule, tracked files
+  and a trust root) is refused. The run step records `exit_code` `2` and runs no CLI, and no
+  later step reads, writes or uploads the directory: the outputs step is
+  skipped, so its outputs are empty, and no Check Run is created for that
+  run. The PR comment, when enabled, is the no-result note, and the job fails.
+
+**What does not change.** No input or Action output is added, renamed or
+removed; `evidence`, `payload_sha256` and the environment the steps read are
+internal to the composite. No schema, contract version, check ID, exit code or
+merge verdict moves, except the `exit_code` of a run whose `output_dir` is
+refused, above. A run that completes keeps its outputs, annotations,
+comment, attestation, org bundle and check conclusion under every policy:
+`mergeable` passes, `blocked` fails, and `human_review_required` is `neutral`
+under `advisory` and `blocked-fails` and `failure` under `require-mergeable`.
+The check still mirrors the verdict and never replaces the release gate.
+
+**Who must act.**
+
+- Nobody whose runs complete.
+- For a run whose CLI exited with any code other than `0` or `20`, a missing
+  manifest or a head scan that could not parse its input included:
+  - the outputs step either fails with empty outputs or publishes the fixed
+    no-result values above. It no longer publishes the verifier's own
+    `agent_control_*`, `run_id`, trigger or artifact path values for such a
+    run; read the run step's log for the failure and its fix;
+  - the check states no verdict, annotations, attestation and org bundle are
+    not produced, and the PR comment is the no-result note instead of that
+    run's `pr-comment.md`. A first run that fails on setup therefore shows
+    the note in the pull request, with the guidance in the job log;
+  - re-run once the error the run step reports is fixed.
+- A job that uses the Action twice with one `output_dir` gets, for the second
+  use, only that use's own result: if its CLI stops early, nothing the first
+  use wrote is published again, and if it completes, the first use's
+  attestation, org bundle, host grants, org status, annotations and payload
+  are gone before it runs. A later step that read one of those files after the
+  second use, expecting the first use's, must copy it elsewhere in between. A
+  `scan` use that finds an earlier use's `verifier.json` still there, as a
+  scan of several manifests does, fails its outputs step and states no
+  verdict; give each use an `output_dir` of its own.
+- If the payload step itself fails, no check is created for that run. A branch
+  protection rule that requires the check then waits, rather than reading an
+  earlier payload. The same holds for a run whose `output_dir` is refused.
+- A workflow whose `output_dir` holds repository content (anything committed
+  there, or staged or untracked files that are not Shipgate artifacts) must
+  point it at a directory that holds nothing but Shipgate's own uncommitted
+  artifacts. `verify` already refused such a directory, but the Action's later
+  steps went on to read and upload it. `scan` does not refuse it, so a
+  `verify_mode: scan` workflow whose `output_dir` holds, say, a committed
+  `.gitkeep` or files of its own used to run and now fails with exit code `2`.
+- A workflow that reads files from the uploaded artifact of a failed run must
+  treat them as unvalidated.
+
+---
+
+<a id="capability-definitions"></a>
+
+## Migration Note: 1.3.0 — the capability lock records tool definitions (capability standard `0.6`, lock `0.9`, lock diff `0.10`, #1117)
+
+**What was wrong.** A capability fact hashed a tool's input schema
+(`schema_hash`) but nothing else the client hands the model about the tool. A
+change to an MCP `tools/list` entry's description, `outputSchema` or
+`annotations`, with the name and arguments unchanged, produced a lock whose
+facts and set hashes were identical, a lock diff reading `changed: 0,
+unchanged: 1`, and a capability-delta attestation reading `capability_changes:
+0`, while `verifier.json` `capability_review.top_changes[]` already said
+`tool definition changed`. A reviewed lock compared later could not see the
+change a tool-poisoning or rug-pull edit makes.
+
+**What changes.**
+
+- Each fact built from a tool carries `definition`: `description_hash` (the
+  description with leading and trailing whitespace removed), `output_schema_hash`
+  and `annotations_hash` (the map after the MCP reader drops reserved binding
+  keys). Each is the capability hash over canonical JSON, 16 hex characters.
+  Only digests are stored. A fact built from public `ActionFact` data, without
+  the tool record, carries `definition: null`.
+- The lock gains `hashes.definition_set_hash`, and `CapabilityLockRef` (a
+  diff's `base` and `head`) gains `definition_set_hash`.
+- The lock diff gains `definition_changed[]` and `summary.definition_changed`.
+  A row is a paired fact (same id, or reidentified) whose definition digests
+  differ, with `parts` (`description`, `output_schema`, `annotations`, in that
+  order, exactly the ones that moved), `provider`, and both sides' digests. It
+  is independent of the semantic buckets: a fact can be `unchanged` and listed
+  here. A fact without a definition on either side is never listed.
+- `capability-lock-diff.md` adds a "Tool Definitions Changed" table and, when
+  rows exist, a count on its summary line.
+
+**Who must act.** A committed `.agents-shipgate/capabilities.lock.json` written
+by an earlier release is a `0.8` lock under capability standard `0.5`. It still
+loads, but `capability diff` (and `verify`'s fallback to the committed lock)
+refuses to pair it with a `0.9` lock and prints the exact `capability export`
+command that re-exports it. Re-export it once, from a reviewed state, and commit
+it. Do not re-export from a change under review: that records the change as
+the reviewed state.
+
+**What does not change.** `release_decision.decision`, `merge_verdict`, exit
+codes and every finding are unchanged; a definition change is evidence with no
+direction. `CapabilityHashName`, the fact `hashes`, the semantic and evidence
+set hashes, the report and verifier schemas are unchanged. The frozen
+`shipgate.capability_payload/v1` and `capability-delta/v1` attestation are
+unchanged in shape; they stamp `capability_standard_version: "0.6"` and do not
+carry definitions.
+
+**Payload and attestation v2.** `shipgate.capability_payload/v2` and
+`shipgate.capability_delta_attestation/v2` (predicate type
+`https://threemoonslab.com/agents-shipgate/capability-delta/v2`) publish the
+definition: every record's `digests` gains `description_hash`,
+`output_schema_hash` and `annotations_hash` (`null` together when no definition
+is stated), `changed_dimensions` may name them, and they are inside
+`capability_set_digest`. A definition-only change is a `changed` row with
+direction `unknown`. Everything else is `v1`'s. `verify` writes
+`capability-delta-attestation.v2.json` beside the unchanged `v1` file, as the
+payload's evolution policy prescribes, and `contract --json` and
+`.well-known/agents-shipgate.json` name the v2 versions, schema paths,
+predicate type and artifact in six new fields beside v1's. The authorization
+closure accepts the new artifact; `tools/verify-capability-delta.py` (1.1.0)
+verifies both versions, choosing by `predicateType`. A consumer pinned to `v1`
+changes nothing; one that needs definition changes reads the `v2` file.
+
+---
+
+<a id="bundle-attestation-checks-1066"></a>
+## Migration Note: Unreleased — organization bundles check supplied attestations (#1066)
+
+`org bundle` exits `3` for a supplied attestation whose derived claims
+disagree with the verifier and its artifacts. The error identifies the
+field. An evaluated approval requires a receipt and must name its verified
+head commit. Review details still come from the supplied attestation.
+A legacy verifier without a receipt supports a consistency check against
+that verifier's own output. Regenerate mismatched attestations from the
+same verification run before bundling them.
+
+---
+
+<a id="attestation-approval"></a>
+
+## Migration Note: 1.3.0 — an attestation can record who approved the change (attestation `0.6`, registry `0.5`, #1118)
+
+**What was wrong.** An attestation recorded who triggered the run
+(`org.actor`) and what the manifest declared (`human_ack`), but not who
+approved the pull request. Neither is an approval by a second person, so a
+ledger could not answer "who approved this change to what the agent may do".
+
+**What changes.**
+
+- `attest --reviews <file>` reads the JSON array GitHub's pull request
+  reviews API returns, fetched by the workflow. The attestation gains
+  `approval`: `status` (`approved`, `approved_stale`, `changes_requested`,
+  `not_approved`, `not_supplied`), `source`, `source_sha256`, `pr_number`,
+  `pr_author`, `head_sha`, `approvers[]` (`login`, `review_id`,
+  `submitted_at`, `commit_id`, `on_head`), `changes_requested_by[]` and
+  `ignored_approvals[]` (`login`, `review_id`, `reason`: `pr_author` or `bot`).
+  `status` is recomputed from the lists on read; an attestation whose status
+  its rows do not support is rejected.
+- `--reviews` needs `--ci-context github-actions` and an event payload with a
+  pull request. A reviews file inside the Git work tree around the current
+  directory or `verifier.json`, inside `GITHUB_WORKSPACE`, or reached through
+  a link inside either, is refused with exit `3`, as is a review that names
+  another pull request or repository.
+- `approval.head_sha` is the commit the verify run evaluated, read from the
+  plan its receipt binds, and must be the pull request's head. Exit `3` when
+  it is not (a synthetic merge commit, another revision's artifacts), when
+  `--head-sha` names another commit, when verify evaluated uncommitted
+  working-tree changes, or when no receipt is beside `verifier.json`.
+- The attestation's `capability_lock` gains `definition_set_hash` and
+  `capability_diff.summary` gains `definition_changed` (capability standard
+  `0.6`).
+- Registry rows gain `approval_status` and `approval`; `registry summary`
+  gains `by_approval_status`. `registry ingest` validates the block as the
+  attestation model does and refuses one its rows do not support (exit `3`);
+  a ledger row whose block does not validate is skipped and reported by
+  `registry verify`. A row's id and the chain hash are taken without
+  those two fields while they are `null`, so a ledger written by an earlier
+  release verifies with the ids and chain it was written with.
+- `org bundle` reads a `0.5` attestation file as `0.6` with
+  `approval.status: not_supplied`, as it already read `0.3` and `0.4`.
+
+**Who must act.** Nobody, to keep today's behaviour: without `--reviews`
+every attestation carries `approval: {"status": "not_supplied", …}` and
+nothing else changes. A consumer that validates attestations against
+`attestation-schema.v0.5.json` or registry output against
+`registry-schema.v0.4.json` moves to the new schemas. To record approvals, add
+the fetch step and `--reviews` shown in `docs/organization.md`.
+
+**What does not change.** `verdict`, `release_decision.decision`, exit codes,
+`human_ack`, the bypass report's rule, and the receipt identity rules.
+`attest` stays static-by-default and calls no API: the workflow fetches the
+reviews.
+
+---
+
+## Migration Note: Unreleased — report fields in an attestation require a receipt (#1068)
+
+Every run without a receipt-bound report has `human_ack.satisfied: null`,
+empty `outstanding` and `acks` lists, a null `policy_snapshot_sha256`, and no
+report hash. A bound report without a `human_ack` block also leaves the
+acknowledgement unknown. `org bundle` publishes report provenance and privacy
+evidence only from a bound report. For review-required verdicts, a row with
+unknown acknowledgement can count as a bypass candidate in `registry report`,
+including when `--fail-on-bypass` is set. Consumers that need acknowledged
+policy evidence should use the terminal receipt and the report it binds.
+
+---
+
+<a id="drift-observations"></a>
+
+## Migration Note: Unreleased — a scheduled drift comparison can be recorded in the ledger (registry `0.6`, #1119)
+
+**What was wrong.** `shipgate audit --host --drift` and `agents-shipgate
+capability diff` compare the repository with its acknowledged state, and the
+scheduled drift recipe runs the first, but each run's result lived only in its
+workflow log. There was no record that monitoring ran, what it compared
+against, or what it found.
+
+**What changes.**
+
+- `registry ingest` takes exactly one of `--attestation` or `--observation`.
+  `--observation <file>` reads the JSON `audit --host --drift --json` printed;
+  `--capability-diff <file>` adds the same run's `capability diff` JSON.
+  `--event-time` (ISO 8601 with an offset, stored in UTC) is required with
+  `--observation`; `--workflow-run-id`, `--head-sha` and `--ci-context
+  github-actions` name the run. These flags with `--attestation`, or neither
+  or both inputs, exit `2`; a file that is not a drift comparison, or a
+  capability diff whose summary disagrees with its rows, exits `3`.
+- Rows gain `row_kind` (`attestation` or `drift_observation`) and
+  `observation` (`status`, `source_sha256`, `trigger`, `host`, `capability`;
+  see `docs/post-approval-monitoring.md`). `status` is recomputed on read; a
+  row whose status its comparisons do not support is skipped as malformed.
+  An observation row's id starts with `obs_`. Observation rows chain with the
+  attestation rows of the same `repo`.
+- A row's id and the chain hash are taken without `row_kind` while it is
+  `attestation` and without `observation` while it is `null`, so a ledger
+  written by an earlier release verifies with the ids and chain it was
+  written with, and a row without `row_kind` reads as an attestation.
+- `registry report --drift` (with `--repo`, `--since`, `--until`,
+  `--expected-interval-days`, `--fail-on-drift`) emits a drift report:
+  `observation_count`, `clean_count`, `drift_count`, `incomparable_count`,
+  `host_drift_count`, `capability_drift_count`, `undated_count`, `gap_count`,
+  `gaps[]`, `repos[]` and `rows[]`. `--fail-on-drift` exits `20` on a run with
+  drift, a run that could not compare, or a gap. `registry report` needs
+  exactly one of `--bypass` or `--drift`, and the `--drift` flags exit `2`
+  with `--bypass`.
+- `registry report --bypass` and `registry summary`'s release counts read
+  attestation rows only. `registry summary` gains `by_row_kind` and
+  `by_observation_status`; its `count` is every row. `registry query` and
+  `summary` text say `row(s)` rather than `attestation row(s)`.
+
+**Who must act.** Nobody, to keep today's behaviour: a ledger with no
+observation rows reads, reports and verifies as before, and every count is
+unchanged. A consumer that validates registry output against
+`registry-schema.v0.5.json` moves to `registry-schema.v0.6.json`, and one that
+reads every row of `registry query` as an attestation filters on `row_kind`.
+To record observations, add the workflow in `docs/post-approval-monitoring.md`.
+
+**What does not change.** `audit --host --drift` and `capability diff` output
+and exit codes, the attestation, the bypass rule for attestation rows, and
+`release_decision.decision`. The engine reads no clock and calls no API; the
+workflow declares the time and moves the ledger.
+
+---
+
+<a id="control-evidence"></a>
+
+## Migration Note: Unreleased — `registry report --control-map` writes an audit-window evidence extract (control map `0.1`, control evidence `0.1`, #1121)
+
+**What was wrong.** A team preparing an assessment turned the registry ledger
+into evidence by hand: picking the window's rows, deciding which bear on which
+control activity, and explaining the gaps. A hand-made summary cannot be
+checked against the ledger it came from.
+
+**What changes.**
+
+- `registry report` takes exactly one of `--bypass`, `--drift` or
+  `--control-map <file>`. `--control-map` needs `--since` and `--until` (UTC
+  days, inclusive) and takes `--repo`, `--expected-interval-days`, `--out
+  <dir>` and `--json`; `--fail-on-bypass` and `--fail-on-drift` do not apply,
+  and `--out` applies only here (exit `2` otherwise). A map it cannot read
+  exits `2`. It exits `0` whatever it finds.
+- A control map (`control_map_schema_version: "0.1"`,
+  `docs/control-map-schema.v0.1.json`) lists evidence items with the row kinds
+  and gap rules that apply; `docs/control-maps/aiuc-1.yaml` is the first, for
+  AIUC-1 B006 and E004 as the April 2026 evidence list numbers them.
+- `--out` writes `control-evidence.json` (`control_evidence_schema_version:
+  "0.1"`, `docs/control-evidence-schema.v0.1.json`), `control-evidence.md`,
+  `ledger-extract.jsonl`, the cited ledger lines byte for byte, and
+  `control-map.yaml`, the map's bytes unchanged; the view's `recompute`
+  command, run from that directory, reads those two and gives the same
+  `controls` block. Every file is written as exact UTF-8 bytes with `\n` line
+  ends on every platform, so the extract and the map hash to the
+  `extract.sha256` and `map.sha256` the view names.
+- Gap rules, a closed set: `no_rows_in_window`, `observation_interval`,
+  `observation_incomparable`, `inventory_issues`,
+  `capability_comparison_absent`, `definition_digests_absent`,
+  `approval_not_supplied`, `approval_not_approved`. Each is printed as
+  `found`, `none` or `not_checked`.
+- `registry report` with neither mode now says "pass --bypass, --drift or
+  --control-map".
+
+**Who must act.** Nobody: the view is new and opt-in.
+
+**What does not change.** The ledger, every other report, and
+`release_decision.decision`. The output judges no control.
+
+---
+
+<a id="trust-config-1030"></a>
+
+## Migration Note: 1.3.0 — each baseline verifies against its own audit rows, the override tier gate reads emitted severity, and an optional pack's pin is fatal (#1030)
+
+**What was wrong.** Three trust-configuration checks compared against the
+wrong reference.
+
+- Every baseline in a directory appends to the one `baseline-audit.log`
+  there, and verification compared a baseline with the log's last row,
+  whichever baseline wrote it. Saving `baseline-prod.json` turned an untouched
+  `baseline.json` into a critical, unsuppressible
+  `SHIP-BASELINE-INTEGRITY-MISMATCH` (`baseline verify --strict` exited `6`,
+  and `scan --baseline` moved from `insufficient_evidence` to `blocked`), while
+  a copy of the baseline saved last, or a renamed baseline, verified clean. The
+  hash function's docstring also claimed line-ending edits were detected; they
+  never were.
+- The severity-override tier gate measured a downgrade against the catalog
+  default, not the severity a finding was emitted at.
+  `SHIP-SIDEFX-IDEMPOTENCY-MISSING` is `critical` when the tool's retry policy
+  is known (catalog default `high`), so
+  `checks.severity_overrides: {SHIP-SIDEFX-IDEMPOTENCY-MISSING: high}` lowered it
+  with no acknowledgement and `policy_audit` recorded `high → high`,
+  `direction: same`. A deprecated alias whose own default is below what it
+  expands to did the same: `SHIP-API-OPERATIONAL-READINESS: medium` (its
+  default) lowered a `high` `SHIP-API-RETRY-WITHOUT-IDEMPOTENCY`.
+- An `optional: true` policy pack whose `sha256` pin no longer matched — or
+  that had been replaced by a malformed file, a directory or a link — became a
+  source warning, and the scan ran without the pack's rules.
+
+**What changes.**
+
+- **Baseline audit lookup.** `baseline verify` and `scan --baseline` compare a
+  baseline with the latest audit row recorded **for that baseline**: the row
+  whose `baseline_path` names the same file. `baseline_path` is spelled as the
+  saving command spelled it — relative to that command's working directory, or
+  absolute, with either separator — so its final component (the file name) is
+  what is compared. A log that has rows but none for the baseline is
+  `missing_audit_log` (critical, exit `6` under `--strict`) whose title names
+  the baseline, the files the log does record and the `baseline save` that
+  records it, with `evidence.recorded_baselines`. A baseline with no findings
+  is still not an issue when the log is missing or empty. When the log holds
+  only other baselines' rows, the exemption covers only a baseline whose
+  `tool_surface_facts` and `action_surface_facts` are also null or absent
+  (an empty `{"tools": []}` still counts as facts), because
+  `scan --baseline` diffs against those. The file name is compared exactly:
+  verified under another letter case, or through a file symlink with a
+  different name, a baseline has no row under that name, and one that
+  carries findings or surface facts is `missing_audit_log`. Verify it by the
+  name it was saved under.
+  `hash_mismatch` evidence gains `latest_audit_baseline_path`, the row it was
+  compared with.
+- **Line endings.** The baseline hash is, as in every release, the SHA-256 of
+  the file's UTF-8 text with CRLF and lone CR read as LF; the docstring now
+  says so. Any content edit changes it — a value, a key order, a space, a
+  blank line; a line-ending conversion alone does not, because it cannot
+  change the parsed baseline, and because Git for Windows' default
+  `core.autocrlf=true` performs one on checkout of an untouched file.
+- **Override tier gate.** When an override would lower a finding it governs
+  that was emitted above both the catalog default and the manifest-effective
+  dynamic default, that finding's pre-override severity is the tier-crossing
+  base; otherwise the base is what it was. "Governs" is the rule that applies
+  the override: the exact check id, otherwise the first configured legacy
+  alias or split umbrella that expands to it.
+  `policy_audit.severity_overrides_applied[].default_severity` reports that
+  base, and the `ConfigError` names the emitted severity when it raised it. An
+  override that lowers no emitted finding (for example one to `critical`)
+  keeps the audit row it had.
+- **Optional policy packs.** `optional: true` tolerates exactly one failure:
+  nothing exists at the declared path (a dangling link is something). That is
+  a warning, `Optional policy pack '<path>' failed to load: no file exists at
+  that path; continuing without its rules.` Anything else — a pin mismatch, an
+  unreadable or non-regular file, a path outside the manifest directory, a
+  malformed pack, a schema or team-reference error — is a config error (exit
+  `2`), as for a required pack. Every command that loads packs goes through
+  the one loader (`scan`, `verify`, `doctor`, `baseline save`, and the Action
+  through `verify`/`scan`).
+
+**Released audit logs.** No migration is needed for a log a released version
+wrote. Every row already records `baseline_path`, and in a directory holding
+one baseline — the default — the latest row recorded for it is the log's last
+row, so verification gives the answer it gave before; `hash_after` values
+verify because the hash is unchanged. A baseline that verified only by
+borrowing another file's row now fails with the message above: a baseline
+renamed or copied without a save has no audit history under its new name, so
+re-run `agents-shipgate baseline save --out <it>`. The audit row shape and
+`audit_schema_version` (`0.1`) are unchanged, so released readers keep reading
+logs this version writes.
+
+**Who must act.**
+
+- A manifest whose override lowers a finding across a tier from the severity
+  it was emitted at now fails with exit `2` naming the override. Add a
+  `checks.acknowledge_overrides` entry with a reason, or raise the override.
+  Until the base branch carries the fix, `verify`'s base scan reports
+  `scan_failed` and leaves the head gate unchanged.
+- Same-named baselines in different directories that share one log through
+  `baseline.audit_log` are not told apart: give them distinct file names or
+  distinct logs.
+- An `optional: true` pack that is present but broken must be fixed, or its
+  declaration removed.
+
+**What does not change.** No CLI flag, schema, check ID, control state or exit
+code is added or moved. The baseline and audit-log formats, `integrity_mode`,
+floors, acknowledgement and expiry rules, the `dynamic_default` contract, a
+required pack's behaviour and a missing optional pack's warning are unchanged.
+An override that needed an acknowledgement still needs one: the tier base
+never drops below the defaults it used before.
+
+---
+
 <a id="secret-observations-1026"></a>
 
-## Migration Note: Unreleased — secret and injection observations are published, and redaction rules `0.2` (#1026)
+## Migration Note: 1.3.0 — secret and injection observations are published, and redaction rules `0.2` (#1026)
 
 **What was wrong.** A live key or "ignore all previous instructions" in a tool
 description was detected by `SHIP-DOC-SECRET-IN-DESCRIPTION` or
@@ -433,15 +2321,27 @@ finding whose fingerprint moved.
 permission is added, `report_schema_version` stays `1.0`, and
 `publish_when_policy_ineligible` stays in-process catalog metadata, absent from
 `docs/checks.json`. `verification-input.diff` remains the exact bytes of the
-change. The capability lock family (`capabilities.lock.json`, the lock diff
-and the capability delta attestation) stays unredacted, as before, pending
-#1079.
+change. This change did not redact the capability lock family
+(`capabilities.lock.json`, the lock diff and the capability delta
+attestation); #1079 does, and every string it publishes is now redacted. See
+[that migration note](#lock-family-redaction-1079).
+
+---
+
+<a id="manifest-free-artifact-cleanup-1067"></a>
+## Migration Note: Unreleased — manifest-free verification clears earlier scan artifacts (#1067)
+
+Manifest-free `verify` and `verify --preview` remove older scan reports,
+evidence packets, capability locks, and suggested declarations and inventories
+from their output directory before comparing host configuration. If an
+artifact cannot be removed, the command exits `4` and publishes no new
+verifier. Use distinct `--out` directories to retain the earlier scan artifacts.
 
 ---
 
 <a id="verify-pr-controlled-inputs-1024"></a>
 
-## Migration Note: Unreleased — `verify` reads PR-controlled inputs from the base (#1024)
+## Migration Note: 1.3.0 — `verify` reads PR-controlled inputs from the base (#1024)
 
 **What was wrong.** Two inputs that decide a pull request's verdict or exit
 code were read from the pull request's own head. A `--diff-from` path inside
@@ -511,9 +2411,64 @@ severity is active; set the Action's `fail_on` input to override.
 
 ---
 
+<a id="verify-manifest-bound-trust-roots-1075"></a>
+
+## Migration Note: 1.3.0 — the policy a manifest declares is a trust root wherever it lives (#1075)
+
+**What was wrong.** `SHIP-VERIFY-TRUST-ROOT-TOUCHED` classified a policy pack
+only by the `**/policies/**` glob, while `checks.policy_packs[].path` may name
+a file anywhere under the manifest's directory. A pull request that edited
+nothing but a pack declared elsewhere, such as the
+`vendor/shipgate-policies/org-release.yaml` that `docs/organization.md`
+recommends, raised no finding and could come back `mergeable`. #1024 had made a
+pack named with `--policy-pack` a trust root, but not one the manifest
+declares.
+
+**What changes.** The trust-root set `verify` classifies is broader.
+
+- Every in-repository path a manifest binds as the gate's policy is a touched
+  trust root when the change edits it: each `checks.policy_packs[].path`, with
+  `trust_root_class: policy`, and the audit log that vouches for an
+  in-repository `--baseline`, at `baseline.audit_log` or `baseline-audit.log`
+  beside the baseline, with `trust_root_class: shipgate_state` like the
+  baseline. The audit log is left out when `baseline.integrity_mode` is `off`,
+  because the scan does not read it then. For a path the trust-root table
+  does not already classify, `matched_glob` is the repository-relative path.
+- Paths resolve as the scan resolves them: a pack against the manifest's
+  directory, the audit log against the baseline's. A path outside the
+  repository is the operator's and is not classified.
+- The declarations come from the base manifest, read from the base commit
+  (the same read #1024 makes for the exit policy), and from the head manifest
+  the run loads. A change that removes a declaration and edits the file in the
+  same diff is judged against the base's declaration, so the file is still a
+  touched trust root beside the edited manifest. Without a base
+  (`--no-base`), or when the base holds no manifest this engine can read,
+  the head manifest's declarations apply alone.
+- A `--policy-pack`, `--baseline` or `--diff-from` named on the command line
+  keeps the class #1024 gives it.
+
+**Fingerprints.** A path the trust-root table already classifies keeps its
+class and glob, so its finding fingerprint does not move: a declared pack at
+`policies/org.yaml` is still reported under `**/policies/**`. A newly covered
+path publishes a finding with a new fingerprint; a baseline that should accept
+it reads it as new once.
+
+**What does not change.** No schema, contract, `base_status` value, check ID,
+severity or `trust_root_class` value is added. `scan` is unchanged, including
+`scan --changed-files`, whose verification context carries no configured
+inputs, so the sample goldens do not move. The governance benchmark is
+unchanged.
+
+**Who must act.** No configuration changes. A pull request that edits a
+declared pack outside `policies/**`, or the audit log of an in-repository
+baseline, now needs human review, as one that edits `policies/**` already did.
+Update a vendored pack through a human-reviewed pull request.
+
+---
+
 <a id="host-commands-env-1027"></a>
 
-## Migration Note: Unreleased — Claude Code commands and endpoint `env` entries are grants, and a settings change no row shows is not "no change" (host-grants `0.9`, #1027)
+## Migration Note: 1.3.0 — Claude Code commands and endpoint `env` entries are grants, and a settings change no row shows is not "no change" (host-grants `0.9`, #1027)
 
 **What was wrong.** Claude Code runs `statusLine.command` and `apiKeyHelper`
 as shell commands, and an `env` entry such as `ANTHROPIC_BASE_URL` or
@@ -528,8 +2483,8 @@ routed the edit to review, so no gate was bypassed.
 
 **What changes.**
 
-- **Grants.** Host-grants `0.9`, extended in place (it has not shipped in a
-  tagged release), gains two grant kinds for Claude Code settings files:
+- **Grants.** Host-grants `0.9`, extended in place before it shipped in
+  1.3.0, gains two grant kinds for Claude Code settings files:
   `command_setting` (`statusLine`, `subagentStatusLine`, `fileSuggestion`,
   `apiKeyHelper`, `otelHeadersHelper`, `awsAuthRefresh`,
   `awsCredentialExport`; `execute`/`high`, with a display-only `command` as
@@ -581,7 +2536,7 @@ before its comparison is complete.
 
 <a id="mcp-reader-conformance-1025"></a>
 
-## Migration Note: Unreleased — n8n's `include`, MCP secrets forwarded by name, and the host MCP files a `codex_config` source does not read (#1025)
+## Migration Note: 1.3.0 — n8n's `include`, MCP secrets forwarded by name, and the host MCP files a `codex_config` source does not read (#1025)
 
 **What was wrong.** Three readers did not match what the tools they read
 write. n8n's MCP Client Tool selects its tools with `include` (`all`,
@@ -636,7 +2591,7 @@ permission is added, and `minimum_control_contract_version` stays `21`.
 
 <a id="verify-base-unresolved-1023"></a>
 
-## Migration Note: Unreleased — `verify` stops without a base, and a deleted manifest is a removed gate (#1023)
+## Migration Note: 1.3.0 — `verify` stops without a base, and a deleted manifest is a removed gate (#1023)
 
 **What was wrong.** With neither `--base` nor `--no-base`, `verify` tried
 `origin/HEAD`, `origin/main` and `origin/master` only. Where none existed — a
@@ -695,9 +2650,45 @@ needs a human to approve it.
 
 ---
 
+<a id="legacy-verifier-shape-1069"></a>
+
+## Migration Note: Unreleased — a legacy verifier label is honoured only on that version's shape (#1069)
+
+**What changes.** `requires_verification_receipt`, the one predicate `attest`,
+`org bundle` and the Action's output step share, owes no receipt for a verifier
+labelled `0.1`–`0.4` only when the payload has the legacy shape for its labelled
+version, read from that version's published schema
+(`docs/verifier-schema.v0.1.json` to `v0.4.json`): every object the schema
+closes holds only keys the schema names, and every value has a JSON type the
+schema allows where it sits. Any other payload with one of those labels is
+read as receipt-era: it owes a receipt whenever it states an outcome, as every
+newer version does. This narrows the legacy rule of the
+[1.3.0 receipt predicate note](#receipt-predicate-1022). The wheel does not
+carry `docs/`, so the shapes are frozen in
+`agents_shipgate.schemas.legacy_verifier_shapes`; a test derives each one
+again from its published, sha256-pinned schema and requires the frozen shape
+to equal it.
+
+**What does not change.** `verifier.json` as the `0.1`–`0.4` builds wrote it
+still owes no receipt. Verifier `0.1` was written by releases `0.11.0` through
+`0.15.0`; `0.2`–`0.4` only by unreleased `main` between 2026-07-10 and
+2026-07-14. Output from every commit that changed one of those four published
+schemas, and from each of those releases, has its version's shape, and
+`tests/fixtures/legacy_verifier/` keeps one such `verifier.json` per version.
+A run that states no outcome still owes none. No schema version, check ID, exit
+code or runtime contract version changes.
+
+**Who must act.** Nobody using `verifier.json` as `verify` wrote it. A pipeline
+that edits a `0.1`–`0.4` `verifier.json` after `verify`, or builds one by hand,
+so that it no longer has that version's published shape, now gets exit `3`
+from `attest` and `org bundle` and a failed Action output step when no receipt
+sits beside it: keep the verify output as written.
+
+---
+
 <a id="receipt-predicate-1022"></a>
 
-## Migration Note: Unreleased — `attest`, `org bundle` and the Action validate the verification receipt (#1022)
+## Migration Note: 1.3.0 — `attest`, `org bundle` and the Action validate the verification receipt (#1022)
 
 **What was wrong.** The three consumers of `verification-receipt.json` decided
 whether to validate it from a list of the versions current when receipts
@@ -721,7 +2712,7 @@ the Action exported four empty identities and the receipt's path unchecked.
   or `artifacts.report_json`). `verify` names one only for a run whose head
   scan ran, which it closes with a receipt, so a named report owes one. A
   report the verifier does not name belongs to another run (the
-  manifest-free host route leaves an earlier run's in place); the step
+  manifest-backed preview can leave an earlier run's in place); the step
   publishes nothing from it and owes nothing for it. A
   `0.1`–`0.4` label is believed only on a payload with none of the identity
   fields verifier `0.5` introduced with receipts (`request_id`, `subject_id`,
@@ -758,7 +2749,7 @@ predicate validates a receipt only when one is present.
 
 <a id="exec-trust-opt-in-1020"></a>
 
-## Migration Note: Unreleased — `bootstrap` children run with `-P`, and capability locks load plugins only on the opt-in (#1020)
+## Migration Note: 1.3.0 — `bootstrap` children run with `-P`, and capability locks load plugins only on the opt-in (#1020)
 
 **What was wrong.** `bootstrap` re-entered the CLI as
 `<sys.executable> -m agents_shipgate` with the workspace under review as the
@@ -809,7 +2800,7 @@ is used as written; add `-P` to it.
 
 <a id="actions-token-scopes-921"></a>
 
-## Migration Note: Unreleased — GitHub Actions token scopes (host-grants `0.9`, #920, #921, #924)
+## Migration Note: 1.3.0 — GitHub Actions token scopes (host-grants `0.9`, #920, #921, #924)
 
 **What was wrong.** Published `1.2.0` fused three facts on a workflow row. A
 `pull_request_target` workflow whose jobs declare only `contents: read` and
@@ -880,7 +2871,7 @@ See [`docs/host-boundary-support.md`](docs/host-boundary-support.md#workflow-tok
 
 <a id="mcp-row-wording-929-933"></a>
 
-## Migration Note: Unreleased — MCP rows bounded to the read declaration (host-grants `0.9`, #929, #933)
+## Migration Note: 1.3.0 — MCP rows bounded to the read declaration (host-grants `0.9`, #929, #933)
 
 **What was wrong.** Published `1.2.0` worded two MCP rows past what a static
 read establishes. A `.mcp.json` removed while the same server moved inline
@@ -931,7 +2922,7 @@ CLI flag, control state or permission is added.
 
 <a id="hook-matcher-reach-940"></a>
 
-## Migration Note: Unreleased — a hook whose matchers match no tool name is not a widening (host-grants `0.9`, #940)
+## Migration Note: 1.3.0 — a hook whose matchers match no tool name is not a widening (host-grants `0.9`, #940)
 
 **What was wrong.** Published `1.2.0` counted every added Claude Code hook a
 settings file declares as a widening, whatever its matcher. A `PreToolUse`
@@ -978,7 +2969,7 @@ state or permission is added. `minimum_control_contract_version` stays `21`.
 
 <a id="oversized-instruction-document-973"></a>
 
-## Migration Note: Unreleased — a long plain instruction document no longer hides the rest (#973)
+## Migration Note: 1.3.0 — a long plain instruction document no longer hides the rest (#973)
 
 **What was wrong.** saleor/storefront#1252 adds `.mcp.json` and
 `.cursor/mcp.json`, each launching `next-devtools-mcp@latest`, and
@@ -1045,7 +3036,7 @@ to mean a hook script should read `limit` (`unreadable` for a script,
 
 <a id="hook-command-shape-934"></a>
 
-## Migration Note: Unreleased — a hook row describes an inline command's structure, or says to open the config (host-grants `0.9`, #934)
+## Migration Note: 1.3.0 — a hook row describes an inline command's structure, or says to open the config (host-grants `0.9`, #934)
 
 **What was wrong.** Published `1.2.0` showed an inline hook command as the name
 of its first word and a digest. CirrusRedOrg/EntityFrameworkCore.Jet#303 changed
@@ -1109,7 +3100,7 @@ release changes. No check ID, CLI flag, control state or permission is added.
 
 <a id="hook-args-and-settings-972"></a>
 
-## Migration Note: Unreleased — a hook row names its `args` and settings (host-grants `0.9`, #972, #971)
+## Migration Note: 1.3.0 — a hook row names its `args` and settings (host-grants `0.9`, #972, #971)
 
 **What was wrong.** Published `1.2.0` read a Claude Code command hook's
 exec-form `args`, and its `async` or `asyncRewake` setting, only through
@@ -1162,7 +3153,7 @@ unknown`. A rotation the digest's input already redacts is still no row
 
 <a id="mcp-env-var-names-795"></a>
 
-## Migration Note: Unreleased — an MCP row names the `env_vars` that changed (host-grants `0.9`, #795)
+## Migration Note: 1.3.0 — an MCP row names the `env_vars` that changed (host-grants `0.9`, #795)
 
 **What was wrong.** An MCP server grant published the keys of its `env` map
 and of its `headers` map, and nothing for an `env_vars` list. Replaying
@@ -1214,7 +3205,7 @@ added. `minimum_control_contract_version` stays `21`.
 
 <a id="url-permission-rules-922"></a>
 
-## Migration Note: Unreleased — a URL in a permission rule keeps its rule (#922)
+## Migration Note: 1.3.0 — a URL in a permission rule keeps its rule (#922)
 
 **What was wrong.** The settings reader published a URL inside a Claude Code
 or Cursor permission rule as its scheme and host followed by
@@ -1252,7 +3243,7 @@ stays `21`.
 
 <a id="claude-permission-rule-model-918"></a>
 
-## Migration Note: Unreleased — the Claude Code permission-rule model (host-grants `0.9`, #918, #941, #969, #974, #938)
+## Migration Note: 1.3.0 — the Claude Code permission-rule model (host-grants `0.9`, #918, #941, #969, #974, #938)
 
 **What was wrong.** Published `1.2.0` compared Claude Code `allow`, `ask` and
 `deny` rules as set members. Respelling `Bash(git add:*)` as
@@ -1315,7 +3306,7 @@ readers. `minimum_control_contract_version` stays `21`.
 
 <a id="mcp-declaration-host-936"></a>
 
-## Migration Note: Unreleased — the host a `.mcp.json` belongs to (host-grants `0.9`, #936, #970)
+## Migration Note: 1.3.0 — the host a `.mcp.json` belongs to (host-grants `0.9`, #936, #970)
 
 **What was wrong.** The boundary registry finds `.mcp.json` by its file name
 at any depth, and published `1.2.0` made every one a Claude Code declaration
@@ -1375,7 +3366,7 @@ candidates still list a `.mcp.json` under `claude-code` from its file name.
 
 <a id="evaluated-subject-930"></a>
 
-## Migration Note: Unreleased — completion requires an evaluated subject (contract v42, #930)
+## Migration Note: 1.3.0 — completion requires an evaluated subject (contract v42, #930)
 
 **What was wrong.** A result that carried no obligation returned the shared
 `complete` state, whose permissions include `merge` and `report_complete`,
@@ -1420,7 +3411,7 @@ unconfigured repository too, still completes.
 
 <a id="planning-only-preflight-610"></a>
 
-## Migration Note: Unreleased — planning-only preflight (preflight `0.6`, contract v42, #610)
+## Migration Note: 1.3.0 — planning-only preflight (preflight `0.6`, contract v42, #610)
 
 **What was wrong.** Preflight answers a question about a change that has not
 been made yet, so it never has an evaluated change to stand behind. Yet a plan
@@ -4087,10 +6078,12 @@ hash was recorded. Repositories on local-contract schema 8 or 9 were reported as
 `skipped_user_modified` and left un-upgraded.
 
 Exit-code semantics are unchanged and now explicitly documented: the exit code
-is the CI gate signal and depends on `ci.mode`. In advisory mode every decision
-— `blocked` included — exits 0, and `review_required` has no exit code of its
-own in either mode. `permissions.merge` is the only field that answers "may I
-merge".
+is the CI gate signal and depends on `ci.mode` and `fail_on`. In advisory mode
+with an empty `fail_on` (the advisory default) every decision — `blocked`
+included — exits 0; with a `fail_on`, advisory mode exits 20 only when a
+blocker or an active finding has a listed severity (see
+[Exit codes](#exit-codes)). `review_required` has no exit code of its own in
+either mode. `permissions.merge` is the only field that answers "may I merge".
 
 <a id="migration-note-unreleased-publish-vs-merge"></a>
 
@@ -4735,25 +6728,31 @@ file, and follows the deprecation cycle above.
 
 ### Provisional CLI command surface
 
-The org/fleet governance commands are preview surfaces in the current
-`0.14.x` line. They are documented, deterministic, local-only, and included in
-`agents-shipgate contract --json` / `.well-known/agents-shipgate.json` for
-design-partner discovery, but their flags and schemas are not stable
-command-contract commitments yet. They remain consumers of `verify` artifacts;
-`report.json.release_decision.decision` is still the only release gate.
+[The report 1.0 contract](docs/report-1-0-contract.md#cli-exit-codes-and-control)
+classifies org governance, the org evidence bundle, and `registry query` as
+provisional. Their flags and payload schemas may change within `1.x`.
 
-| Command | Preview flags |
+The table also lists `attest`, `shipgate audit --host`, and the other `registry`
+commands. Their `1.x` classification awaits the owner's ruling in
+[#1045](https://github.com/ThreeMoonsLab/agents-shipgate/issues/1045).
+
+`agents-shipgate contract --json` and `.well-known/agents-shipgate.json` publish
+the current schema versions for discovery. Each published schema file retains
+its bytes. Changes to a published schema use a new version.
+`report.json.release_decision.decision` remains the only release gate.
+
+| Command | Current flags |
 |---|---|
-| `agents-shipgate attest` | `--from`, `--out`, `--redact`/`--no-redact`, `--config`, `--org-id`, `--repo`, `--service`, `--tier`, `--pr-number`, `--workflow-run-id`, `--actor`, `--merge-sha`, `--verify-run`, `--event-time`, `--source-url`, `--branch`, `--base-sha`, `--head-sha`, `--ci-context`, `--json` |
+| `agents-shipgate attest` | `--from`, `--out`, `--redact`/`--no-redact`, `--config`, `--org-id`, `--repo`, `--service`, `--tier`, `--pr-number`, `--workflow-run-id`, `--actor`, `--merge-sha`, `--verify-run`, `--event-time`, `--source-url`, `--branch`, `--base-sha`, `--head-sha`, `--ci-context`, `--reviews`, `--json` |
 | `agents-shipgate org status` | `--config`/`-c`, `--workspace`, `--baseline`, `--host-baseline`, `--as-of`, `--json` |
 | `agents-shipgate org policy-packs` | `--config`/`-c`, `--workspace`, `--json` |
 | `agents-shipgate org bundle` | `--config`/`-c`, `--workspace`, `--from`, `--out`, `--attestation`, `--registry`, `--as-of`, `--json` |
-| `agents-shipgate registry ingest` | `--attestation`, `--registry`, `--repo`, `--json` |
+| `agents-shipgate registry ingest` | `--attestation`, `--observation`, `--capability-diff`, `--event-time`, `--workflow-run-id`, `--head-sha`, `--ci-context`, `--registry`, `--repo`, `--json` |
 | `agents-shipgate registry query` | `--registry`, `--repo`, `--org-id`, `--service`, `--tier`, `--actor`, `--verdict`, `--capability-id`, `--trust-root-touched`, `--policy-weakened`, `--human-ack-required`/`--human-ack-not-required`, `--human-ack-satisfied`/`--human-ack-not-satisfied`, `--json` |
-| `agents-shipgate registry report` | `--registry`, `--bypass`, `--json`, `--fail-on-bypass` |
+| `agents-shipgate registry report` | `--registry`, `--bypass`, `--drift`, `--control-map`, `--repo`, `--since`, `--until`, `--expected-interval-days`, `--out`, `--json`, `--fail-on-bypass`, `--fail-on-drift` |
 | `agents-shipgate registry summary` | `--registry`, `--json` |
 | `agents-shipgate registry verify` | `--registry`, `--json`, `--fail-on-issue` |
-| `shipgate audit --host` | `--workspace`, `--host`, `--json`, `--out`, `--save-baseline`, `--baseline`, `--drift`, `--fail-on-drift` |
+| `shipgate audit --host` | `--workspace`, `--host`, `--json`, `--out`, `--save-baseline`, `--baseline-file`, `--drift`, `--fail-on-drift` |
 
 `agents-shipgate feedback export` is introduced in v0.11 for design-partner
 feedback loops. Its current flags are `--from`, `--redact`/`--no-redact`,
@@ -4785,12 +6784,15 @@ release-gate artifact.
 
 | Code | Meaning |
 |---|---|
-| `0` | Pass — advisory mode or strict mode with no `fail_on` matches |
-| `2` | Manifest config error (missing/typo/invalid) |
-| `3` | Input parse error (malformed YAML/JSON, file too large, path traversal blocked) |
-| `4` | Other Agents Shipgate error |
-| `6` | Baseline integrity failure (v0.11+) — `agents-shipgate baseline verify --strict` detected `SHIP-BASELINE-INTEGRITY-MISMATCH`. Only the standalone `baseline verify` command emits this code; `scan` continues to use `20` for gate failure regardless of integrity-mode. |
-| `20` | Gate failure. Strict-mode scan/verify: ≥ 1 unsuppressed finding hit `fail_on`, or ≥ 1 active unbaselined finding sets `blocks_release`. `verify` with a base and without `--fail-on` also exits `20` when an active finding's severity is in the base manifest's declared `ci.fail_on`, in either mode, even where the change's own list (which still sets the verdict) leaves it out (#1024). Also emitted by opt-in governance gate flags (v0.13+): `baseline status --require-owner`/`--require-expiry`/`--max-age-days` on violations, and `audit --host --drift --fail-on-drift` on host-grant drift. Without those flags the commands are advisory and exit `0`. |
+| `0` | Success. For `scan` and `verify`: no exit-`20` condition holds. Advisory mode with an empty resolved `fail_on` (the advisory default) therefore exits `0` on every decision, `blocked` included. Exit `0` is not merge permission. |
+| `2` | Configuration, usage, catalog lookup or patch-payload error: the manifest is missing or invalid, an option or argument was rejected, a check id or fingerprint is unknown, or a patch is malformed (`config_error`, `config_already_exists`, `unknown_check_id`, `unknown_fingerprint`, `malformed_patch`), or a partial clone is missing the objects `diff` needs (`objects_missing`). Some commands also exit `2` instead of `3` on an input file they cannot read, among them `apply-patches --from`, `evidence-packet --from` (an invalid one too), `init --agent-instructions-kit`, `mcp audit --diff`, `preflight --host-baseline`, `registry report --control-map`, `scan --changed-files`, `scan`/`verify --policy-pack` and `trigger --changed-files`/`--diff`/`--detect-json`. |
+| `3` | Input parse error (`input_parse_error`): a referenced input file or output path could not be read, parsed, validated or safely resolved (missing, malformed YAML or JSON, too large, or outside its allowed root, path traversal blocked). |
+| `4` | Other Agents Shipgate error (`other_error`, `internal_error`), including a plugin or adapter failure under `--strict-plugins`, or an environment that cannot start Agents Shipgate at all (`environment_error`). |
+| `5` | A requested write was refused and nothing was written. Only `apply-patches` exits `5`: when the report names no `manifest_dir`; when a patch target is not the Shipgate manifest inside `manifest_dir` and the workspace; or when a derived declaration meets a row the manifest already answers differently, two equally compatible rows naming the same tool, or a manifest that changed since the scan. Agent mode reports it as `other_error`. |
+| `6` | Baseline integrity failure (v0.11+): `baseline verify --strict` reported `SHIP-BASELINE-INTEGRITY-MISMATCH`, so the baseline is not backed by its audit log. No other command exits `6`; `scan` keeps using `20` for a gate failure whatever its integrity mode. |
+| `20` | Gate failure. `scan` and `verify` exit `20` when either holds. **(1) Either mode:** a `release_decision.blockers[]` entry or an active finding has a severity in the resolved `fail_on`. **(2) Strict mode only, with or without a `fail_on` match:** the decision is `blocked` or `insufficient_evidence`; the run has a semantic, binding or policy evidence gap (a non-zero `semantic_coverage.gap_count`, `binding_coverage.gap_count` or `policy_gap_count` under `release_decision.evidence_coverage`), even where a named concern makes the decision `review_required`; or an active finding sets `blocks_release`. The resolved `fail_on` is `--fail-on` when given, else the manifest's `ci.fail_on`, else the mode's default: none in advisory, `critical` in strict. With a base, `verify` floors each knob the command line leaves open (#1024): without `--fail-on`, it adds the base manifest's declared `ci.fail_on` to the resolved list for the exit code only, in either mode, even where the change's own list (which still sets the blockers and the verdict) leaves a severity out; without `--ci-mode`, it runs strict when the base declares strict. An active finding is unsuppressed, carries no `support` or a `support` with `policy_eligible: true`, and, when a baseline is loaded, is not baseline-matched. `fixture run` exits with the code of the `scan` or `verify` it runs, and `20` when a replay fixture's verifier result differs from the one it records; `fixture verify` on a replay fixture does the same. Other commands exit `20` only on their own conditions: `skill lint`, `skill security` and `skill review` when an unsuppressed finding has a severity in their `fail_on` (`--fail-on`, else the skill config's `policy.fail_on`, else `critical` and `high` under `--ci-mode strict`, else none); `fixture verify` when a fixture's summary or release decision differs from its checked-in golden; `org status`, an opt-in governance gate, when it reports a violation; and an opt-in gate flag, without which its command is advisory and exits `0`: `baseline status --require-owner`/`--require-expiry`/`--max-age-days` on a violation, `audit --host --drift --fail-on-drift` on host-grant drift or a baseline it cannot compare (both v0.13+), `registry report --fail-on-bypass` when it lists a bypass row, `registry report --drift --fail-on-drift` when a recorded comparison found drift or could not compare or the monitoring has a gap, and `registry verify --fail-on-issue` when the registry has an issue. |
+
+Any other code is outside the contract. Exit `1` means the run ended on an uncaught internal error (a traceback, which is a bug to report) or was interrupted.
 
 ### Runtime contract JSON
 
@@ -4813,14 +6815,53 @@ Stable JSON fields:
   emitted by `agents-shipgate capability export`.
 - `capability_lock_diff_schema_version` — current stable semantic diff schema
   emitted by `agents-shipgate capability diff`.
+- `capability_payload_schema_version` / `capability_payload_schema_path` —
+  version and checked-in JSON Schema path of the frozen
+  `shipgate.capability_payload/v1`, the payload whose `delta` view the `v1`
+  capability delta attestation carries as `predicate.delta`.
+- `capability_delta_attestation_schema_version` /
+  `capability_delta_attestation_schema_path` /
+  `capability_delta_predicate_type` / `capability_delta_attestation_artifact` —
+  predicate body version, checked-in JSON Schema path, in-toto `predicateType`,
+  and default artifact path of the capability delta attestation `verify`
+  writes for a committed-tree subject. It gates nothing; see
+  [the attestation specification](docs/capability-delta-attestation.md).
+- `capability_payload_v2_schema_version` / `capability_payload_v2_schema_path` /
+  `capability_delta_attestation_v2_schema_version` /
+  `capability_delta_attestation_v2_schema_path` /
+  `capability_delta_predicate_type_v2` / `capability_delta_attestation_v2_artifact`
+  — the same six facts for `v2`, whose payload records also publish each tool's
+  definition digests. `verify` writes the `v2` attestation beside the unchanged
+  `v1` file.
 - `preflight_schema_version` — current proactive preflight routing schema.
 - `capability_standard_version` — current capability standard version.
 - `governance_benchmark_catalog_schema_version` — current benchmark catalog
   schema version.
 - `governance_benchmark_result_schema_version` — current benchmark result
   schema version.
-- `external_integration_surfaces[]` — stable non-gating integration and
-  research surfaces exposed by the contract.
+- `attestation_schema_version` — schema version of the attestation
+  `agents-shipgate attest` derives from `verifier.json`. The key is stable.
+  The command's classification is [pending](#provisional-cli-command-surface).
+- `registry_schema_version` — schema version of the rows in the local registry
+  (`.agents-shipgate/registry.jsonl`) that `registry ingest` writes. Registry
+  command results with a `registry_schema_version` field use the same version.
+  The key is stable. `registry query` is provisional, and the other registry
+  commands await classification. See
+  [Provisional CLI command surface](#provisional-cli-command-surface).
+- `org_evidence_bundle_schema_version` — schema version of the org evidence
+  bundle `agents-shipgate org bundle` writes. The key is stable; the bundle it
+  names is [provisional](#provisional-cli-command-surface).
+- `host_grants_inventory_schema_version`, `host_grants_baseline_schema_version`,
+  and `host_grants_drift_schema_version` — schema versions of the
+  `shipgate audit --host` inventory, of the acknowledged baseline that
+  `--save-baseline` writes (default `.agents-shipgate/host-grants.json`), and of
+  the drift comparison that `--drift` prints and that `preflight` and
+  `org status` embed as `host_grant_drift`. The keys are stable. The
+  classification of `audit --host` is pending as described under
+  [Provisional CLI command surface](#provisional-cli-command-surface).
+- `external_integration_surfaces[]` — non-gating integration and research
+  surfaces exposed by the contract. The list field is stable. Each surface it
+  names keeps its own stability classification.
 - `gating_signal` — always `release_decision.decision` in this contract.
 - `agent_result_schema_version` — legacy local-agent protocol schema retained
   for compatibility with existing in-repo protocol and MCP surfaces. It is not
@@ -4839,6 +6880,16 @@ Stable JSON fields:
   evaluator emits.
 - `verify_run_schema_version` — schema version for
   `agents-shipgate-reports/verify-run.json`.
+- `verification_plan_schema_version`, `verification_unit_result_schema_version`,
+  `verification_artifact_manifest_schema_version`, and
+  `verification_receipt_schema_version` — schema versions of the
+  content-addressed artifacts from a full `verify` run:
+  `verification-plan.json` (the request), `verification-unit-result.json`
+  (decision-free worker output), `verification-artifacts.json` (the manifest of
+  emitted artifacts), and
+  `verification-receipt.json` (the terminal receipt, written after the
+  manifest). See
+  [verification identity](docs/verification-reproducibility.md).
 - `human_authorization_request_schema_version`,
   `human_authorization_schema_version`,
   `human_authorization_evaluation_schema_version`, and
@@ -4850,13 +6901,36 @@ Stable JSON fields:
   redirect it.
 - `human_authorization_schema_path` — checked-in schema family path for those
   four authorization objects.
+- `human_review_request_schema_version` / `human_review_request_schema_path` /
+  `human_review_request_artifact` — schema version, checked-in JSON Schema path,
+  and default artifact path for
+  `agents-shipgate-reports/human-review-request.json`, the optional unsigned
+  review question `verify` can publish. It grants no permission; see
+  [the request contract](docs/human-review-request.md).
+- `human_review_decision_schema_version`,
+  `human_review_evaluation_schema_version`, and
+  `human_review_decision_schema_path` — schema versions for an externally signed
+  review decision and its read-only applicability evaluation, and the
+  checked-in schema family path for both. They are integration surfaces, not
+  CLI outputs; see [the decision contract](docs/human-review-decision.md).
 - `agent_handoff_schema_version` — schema version for
   `agents-shipgate-reports/agent-handoff.json`.
 - `agent_handoff_schema_path` — checked-in JSON Schema path for the handoff
   artifact.
 - `agent_handoff_artifact` — default emitted handoff artifact path.
 - `codex_boundary_result_schema_version` — schema version emitted by
-  `shipgate check --format codex-boundary-json`.
+  `shipgate check --format codex-boundary-json`, a deprecated format (see
+  `deprecated_surfaces{}`).
+- `agent_boundary_result_schema_version` / `agent_boundary_result_schema_path`
+  — schema version and checked-in JSON Schema path for `shipgate check --format
+  agent-boundary-json`, the local-boundary result for Codex, Claude Code, and
+  Cursor.
+- `deprecated_surfaces{}` — deprecated output formats the contract names, each
+  mapped to a one-line deprecation note. It names `codex-boundary-json`, a
+  compatibility projection kept through `1.x`; use `agent-boundary-json`. It is
+  not a full deprecation registry: deprecated check IDs, for example, are
+  published by `list-checks`. A listed format still works, but it is
+  deprecated, not informational: do not build a new consumer on it.
 - `current_control_schema_version` / `current_control_schema_path` /
   `current_control_artifact` — schema version, checked-in JSON Schema path, and
   default artifact path for `agents-shipgate-reports/current-control.json`, the
@@ -5011,7 +7085,7 @@ In `agents-shipgate-reports/report.json`, the following are guaranteed:
 - `release_decision.contribution_rules[].{finding_id, fingerprint, check_id, category, rule, rationale}` (v0.17+) — deterministic per-finding audit of how each finding contributed to the release decision. Required + always present. Exactly one row per `report.findings` entry, including suppressed findings. v0.33 adds `rule="unsupported_evidence"`, always with `category="excluded"`, for typed support that is not policy-eligible.
 - `baseline.{matched_count, new_count, resolved_count, path}` (when `--baseline` is used)
 - `tool_inventory[].{name, source_type, source_ref, risk_tags, auth_scopes, owner, confidence}`
-- `loaded_policy_packs[].{id, name, version, path, source, sha256, sha256_status, owner, rule_count}` (v0.27+) — deterministic policy-pack distribution and ownership metadata for organization audit. `sha256_status` is `"verified"` when a manifest pin matched and `"unpinned"` otherwise. Hash mismatch still fails closed during pack loading; this metadata never introduces a second release verdict.
+- `loaded_policy_packs[].{id, name, version, path, source, sha256, sha256_status, owner, rule_count}` (v0.27+) — deterministic policy-pack distribution and ownership metadata for organization audit. `sha256_status` is `"verified"` when a manifest pin matched and `"unpinned"` otherwise. Hash mismatch still fails closed during pack loading, for an `optional: true` pack too (#1030): `optional` tolerates a pack that does not exist, never one that fails its pin or does not load. This metadata never introduces a second release verdict.
 - `loaded_plugins[].{name, value, distribution, version, check_id}`
 - `loaded_plugins[].{validation_status, validation_errors, runtime_errors}` (v0.17+ / M5; `dynamic_default_not_supported` added v0.18) — plugin validation provenance, required + present on every entry. `validation_status` is one of `valid | load_failed | bad_signature | bad_metadata | dynamic_default_not_supported | id_collision | bad_floor`; the two error lists are always present and empty for clean plugins. Invalid plugins still appear in this array (with `check_id: null` for entries that failed before metadata parsing), so reviewers can see what was skipped without reading scanner logs. Plugin findings whose `check_id` does not match the declared metadata are dropped at runtime and recorded under `runtime_errors`. `dynamic_default_not_supported` (v0.18+) rejects plugins declaring `AGENTS_SHIPGATE_METADATA.dynamic_default=True` — plugins have no path to wire into `core/dynamic_defaults.py`'s aggregator, so a swing check would never receive a manifest-effective default and would be silently bypassable.
 - `policy_audit.severity_overrides_applied[].{check_id, default_severity, applied_severity, manifest_path, reason, tier_crossed, direction, expires}` (v0.17+ / M1) — top-of-report audit envelope for severity overrides applied during scan. Always present on emitted scans (empty when no overrides applied); required + non-nullable on the wire. `direction` is one of `downgrade | upgrade | same`. `tier_crossed=true` indicates the override crossed a severity tier boundary (critical / high / medium-low); tier-crossing downgrades require a matching `checks.acknowledge_overrides` entry, which is reflected in `reason`. `expires` is an ISO-8601 date carried from the matching acknowledgement (or the rich-form override entry); on/past this date the manifest fails to load with exit 2. Verify computes the hard-expiry date as the later of its wall-clock date and the content-bound `evaluation_date`; commit timestamps can never extend trust.
@@ -5057,6 +7131,19 @@ positives redaction is. Even redaction leaves camelCase names and paths that
 read as words alone, so a SARIF location keeps its file. A detected secret or instruction-like
 text is always published as a finding with its value redacted, never hidden in
 an evidence gap. See [the migration note](#secret-observations-1026).
+
+The capability lock family (`capabilities.lock.json`,
+`base.capabilities.lock.json`, `capability-lock-diff.json` and `.md`, and
+both capability delta attestations) is redacted by the same rules, where a
+lock is assembled and where one is read, and each digest the lock computes is
+taken over the redacted text, so a consumer recomputes it from the file. Ids
+an adapter derives from source text are not: `tool_id` (`tool_v2_…`) and the
+observation ids (`obs_v1_…`), here as in `report.json` and `verifier.json`,
+are digests of text the file does not show, so a reader cannot recompute them
+and can test a guess for that text against them; so are the identity digests
+of two capabilities redaction would merge. Text a reader bounds to a length is
+redacted before it is cut. Those read-time redactions are not yet counted in
+`privacy_audit` (#586). See [the migration note](#lock-family-redaction-1079).
 
 Changed-file paths are published verbatim, by decision (#742). `check` and
 `verify` name each file the change touches exactly as Git names it: in
@@ -5109,13 +7196,30 @@ the only such built-in is `SHIP-ACTION-POLICY-VIOLATION` (emits at
 `action_surface.policies[].severity`). Policy-pack rule IDs flow
 through the same `extra_known_check_defaults` mechanism but live
 outside the catalog. The severity-override resolver uses
-`max(catalog default, manifest-effective default)` as the
-tier-crossing comparison base, so a `severity: critical` action
+`max(catalog default, manifest-effective default)` as the tier-crossing
+comparison base — raised to the emitted severity when the override lowers
+a finding emitted above it (below) — so a `severity: critical` action
 policy with override `high` cannot appear same-tier against the
 catalog's `high` default. The
 `policy_audit.severity_overrides_applied[].default_severity` row
 reports the effective (dynamic-aware) default so reviewers see the
 real before/after.
+
+**Per-finding tier gate** (#1030). The emitted severity is the strongest
+pre-override severity among this scan's findings that the override
+governs — the exact check id, otherwise the first configured legacy alias
+or split umbrella that expands to it, the same rule that applies the
+override. When the override would lower it, and it is above both
+defaults, it is the comparison base. A check can emit above its catalog
+default from evidence no manifest declares
+(`SHIP-SIDEFX-IDEMPOTENCY-MISSING` is `critical` when a tool's retry
+policy is known, against a `high` default), so the gate does not rely on
+`dynamic_default` to see it: an override that would lower any finding
+across a tier boundary from the severity it was emitted at needs an
+`acknowledge_overrides` entry, whatever the catalog says. The base never
+drops below the defaults, so the gate only ever asks for more
+acknowledgements than the defaults alone would, and an override that
+lowers no emitted finding keeps the audit row it had.
 
 Two contract rules pin the design (v0.18):
 
@@ -5276,6 +7380,31 @@ display/triage only. Current values are `core`, `adapter`, `evidence`,
 `lifecycle`, and `hygiene`. This field does not affect check execution,
 severity, fingerprints, baselines, `release_decision`, or CI exit behavior.
 
+The same surfaces expose `lifecycle`, `deprecated_in` and `replaced_by`
+(#1047): additive fields with defaults (`active`, `null`, `[]`), so no schema
+or contract version moves (`docs/checks.json` has no versioned schema).
+`active` checks emit findings. A `deprecated` ID stays published and
+configurable (§ Check IDs), new runs emit no findings for it, `deprecated_in`
+names the release whose notes deprecated it, `replaced_by` the active checks
+that carry its meaning, and a baseline entry naming it is reported as
+`SHIP-BASELINE-ENTRY-STALE` (`deprecated_check_id`):
+`SHIP-API-OPERATIONAL-READINESS` (`0.4.0`, its seven atomic `SHIP-API-*`
+checks), `SHIP-CODEX-BOUNDARY-AGENTS-SHIPGATE-REQUIREMENT-REMOVED`,
+`SHIP-CODEX-BOUNDARY-SKILL-COMMAND-CHANGED` and
+`SHIP-VERIFY-AGENT-INSTRUCTIONS-WEAKENED` (`1.1.0`, no replacement). A
+`projection` ID is never a finding: it labels a PR annotation
+(`SHIP-CAPABILITY-CHANGE`, `SHIP-ACTION-DECLARATION-UNVERIFIED`,
+`SHIP-ACTION-EFFECT-OVERRIDE-ACKNOWLEDGED`) or a SARIF semantic-gap result
+(`SHIP-SEMANTIC-<KIND>`) and is catalogued so `explain` answers for it.
+`checks.severity_overrides` naming one is a configuration error (exit `2`), a
+`checks.ignore` entry naming one is reported like an unknown ID. Registered
+plugin checks use `active` because they can emit findings. Tools that generate
+configuration or count checks from the catalog should skip projection entries.
+A projection ID whose emitter is
+retired (a semantic gap kind removed, say) is never removed either: it stays
+catalogued as `projection`, so it stays non-configurable and `explain` still
+answers for reports that printed it.
+
 ### Static Python extraction
 
 OpenAI Agents SDK, CrewAI, and LangChain/LangGraph AST extractors share the
@@ -5298,6 +7427,10 @@ Where `canonical_evidence`:
 - **Excludes** the `source_provenance` evidence key (so adding local HITL provenance does not rotate existing baselines or suppressions)
 
 Fingerprints are stable across runs on the same input. They are the identity primitive used by suppressions and baselines.
+
+Malformed Codex TOML uses the parser kind and failure type as boundary
+evidence across Python versions. Audit IDs written by builds that included
+Python 3.14's exception positions may rotate once for those inputs.
 
 ### Trust-model invariants
 
@@ -5352,10 +7485,15 @@ tests on every CI run, not by convention:
 
   **Meta-CLI surfaces (allowlisted, audited).** First-party meta-CLI
   surfaces are pinned **per call site** in
-  [`tests/test_adapter_static_only.py::ALLOWED_EXCEPTIONS`](tests/test_adapter_static_only.py)
-  by a four-tuple `(relative_path, surface, line, snippet)` where
-  `snippet` is the canonical `ast.unparse` of the offending AST node.
-  Each entry carries a prose rationale and pins a single call:
+  [`tests/test_adapter_static_only.py::ALLOWED_EXCEPTIONS`](tests/test_adapter_static_only.py).
+  Each entry is keyed by `(relative_path, scope, surface)`, where `scope`
+  is the qualified name of the enclosing function as Python spells
+  `__qualname__` (`Class.method`, `outer.<locals>.inner`), or `<module>`
+  at module level, and states how many times the surface occurs there
+  (`count`) and the canonical `ast.unparse` of each occurrence
+  (`snippet`). Line numbers are not part of the key, so editing code above
+  a call does not disturb its entry (#1078). Each entry carries a prose
+  rationale; every entry today allows a single call:
 
   - **`cli/bootstrap.py`** — one `subprocess.run` call shells the
     installed agents-shipgate CLI to chain
@@ -5408,7 +7546,9 @@ tests on every CI run, not by convention:
     against a temporary bundled fixture copy so
     `fixture run ai_generated_refund_pr` can produce verifier artifacts.
     This allowlisted meta-CLI surface uses fixed argv, no shell, no network
-    fetch, and no user-code execution.
+    fetch, and no user-code execution. It runs with the shared hardened Git
+    environment, so the operator's global and system Git configuration is
+    not read, and with hooks and signing disabled (#1031).
   - **`fixtures.py`** — one `importlib.resources.files('agents_shipgate')`
     call to resolve the bundled fixture directory.
   - **`cli/discovery/agent_instructions/adoption_kit.py`** — one
@@ -5425,21 +7565,28 @@ tests on every CI run, not by convention:
     `agents-shipgate self-check`, never during scan.
 
   Per-call-site pinning means **adding a second occurrence of an
-  already-allowlisted surface in the same file STILL requires a new
-  entry**. Changing the call's argv shape (the `snippet` changes)
-  also fails the test, forcing a reviewer to confirm the change is
-  benign. The literal-anchor invariant for
+  already-allowlisted surface in the same file STILL fails the test**:
+  in another function it has no entry, and in the same function it
+  exceeds the entry's `count`. Moving the call to another function,
+  changing the call's argv shape (the `snippet` changes), or removing
+  it (the entry goes stale) also fails, forcing a reviewer to confirm
+  the change is benign. The literal-anchor invariant for
   `importlib.resources.files('agents_shipgate')` is enforced by
   snippet pinning: a future `files(user_var)` call would not match.
 
   Three contract tests pin the audit trail:
-  `test_allowlist_entry_matches_real_surface` (every entry matches a
-  real violation on all four fields),
+  `test_allowlist_entry_matches_real_surface` (every entry matches
+  exactly `count` real violations of its surface in its scope, each with
+  its snippet),
   `test_no_unallowlisted_forbidden_surface_in_scanner` (every
-  observed violation has a matching entry), and
+  observed violation has a matching entry with the right count and
+  snippet), and
   `test_allowed_exceptions_pin_subprocess_per_call_site` (the
-  multi-call files have distinct entries per call site, regression-
-  testing the structural fix from the v0.18 PR #2 review).
+  multi-call files allow exactly one occurrence per call site, regression-
+  testing the structural fix from the v0.18 PR #2 review). Self-tests
+  run the same matcher over a synthetic module so it cannot go blind,
+  and `test_every_allowlist_entry_carries_a_prose_rationale` keeps the
+  rationale on every entry.
 
   Two more tie the allowlist to what a reader is told (#1020).
   `test_trust_model_lists_every_process_boundary` requires
@@ -5527,6 +7674,17 @@ publishing its own `tools/list` asserts; the effect is only ever to widen the
 analysed surface, and a source with no `binding` block resolves exactly as
 before. It does not replace `agent_bindings.declarations`, which remains the
 way an agent declares the subset of a catalog it wires.
+
+`output.directory` is narrowed (Unreleased, #1031): it must be a relative path
+inside the manifest's directory. An absolute path, a Windows drive or UNC path,
+or any `..` component is a `config_error` (exit 2) at manifest load, and
+`docs/manifest-v0.1.json` states the same rule as a `pattern` on
+`OutputConfig.directory`, held to the loader by
+`tests/test_manifest_schema_parity.py`. Because the value is refused at load,
+the recovery is to remove it or make it relative; the manifest is repository
+content, so it does not choose where reports are written outside the
+repository, and `scan --out` does. See the
+[migration note](#write-containment-1031).
 
 `policies.control_pack` (`default` | `financial-strict` | `read-only-agent`)
 is additive and changes no published schema, so there is no
@@ -5625,7 +7783,8 @@ Each `agents-shipgate baseline save` appends one JSON line to
 - `run_id` — scan's run_id (matches `BaselineProvenance.run_id` for any
   fingerprints added in this save)
 - `scanner_version` — Agents Shipgate version that wrote the row
-- `baseline_path` — string path saved at the time of the row
+- `baseline_path` — string path saved at the time of the row, spelled as the
+  saving command spelled it (relative to its working directory, or absolute)
 - `hash_before` — `"sha256:…"` of the prior baseline file content, or `null`
   when this was the first save
 - `hash_after` — `"sha256:…"` of the new baseline file content
@@ -5635,6 +7794,23 @@ The audit log is append-only and intentionally co-located with the baseline so
 a single `.agents-shipgate/` directory carries both. Commit both files
 together; reviewers can `git log .agents-shipgate/baseline-audit.log` to see
 when fingerprints joined the baseline.
+
+**Which row vouches for a baseline** (#1030). Every baseline in a directory
+appends to that directory's one log. Verification compares a baseline with
+the latest row recorded for **that** baseline — the row whose `baseline_path`
+has the same final component (file name), with either path separator —
+never with a row another baseline wrote. A log with rows but none for the
+baseline is `missing_audit_log`; re-run `baseline save --out <it>` to record
+it (a renamed or copied baseline has no history under its new name). Two
+same-named baselines in different directories can share a log only through
+`baseline.audit_log`; they are not told apart, so give them distinct names or
+distinct logs.
+
+**What the hash covers.** `hash_before`, `hash_after` and the verified hash
+are the SHA-256 of the baseline's UTF-8 text with CRLF and lone CR read as
+LF. Every content edit changes it; a line-ending conversion alone does not,
+because it cannot change the parsed baseline and Git for Windows' default
+`core.autocrlf=true` performs one on checkout of an untouched file.
 
 `manifest.baseline.integrity_mode` controls behavior when `scan --baseline X`
 detects an integrity issue. Stable values:
@@ -5650,8 +7826,9 @@ detects an integrity issue. Stable values:
 New stable check IDs (v0.11+):
 
 - `SHIP-BASELINE-INTEGRITY-MISMATCH` (critical) — file hash mismatch, missing
-  audit log, audit log empty or malformed, entry references unknown `run_id`,
-  or entry loaded from a legacy schema without provenance.
+  audit log, audit log empty or malformed or without a row for that baseline,
+  entry references unknown `run_id`, or entry loaded from a legacy schema
+  without provenance.
 - `SHIP-BASELINE-ENTRY-EXPIRED` (high) — `provenance.expires` < today.
 - `SHIP-BASELINE-ENTRY-STALE` (low) — deprecated check ID in the entry, or
   the entry matched no active finding (scan-aware; resolved-not-pruned).
@@ -5691,11 +7868,13 @@ With neither `--base` nor `--no-base`, verify detects the base: `origin/HEAD`,
 head; otherwise, as `check` does, a default branch already at the head (an
 empty comparison) or, in a repository with no remote, a local `main` or
 `master`. When nothing resolves, verify runs no scan and exits 2 with
-`base_status: "ref_missing"`, a `diff_status` of `unavailable`/`refs_missing`
-whose `detail` begins `base_unresolved`, a `fetch_base` next action naming
+`base_status: "base_unresolved"` (verifier `0.22`; `"ref_missing"` through
+`0.21`), a `diff_status` of `unavailable`/`refs_missing` whose `detail` still
+begins `base_unresolved` for one cycle, a `fetch_base` next action naming
 `--base` and `--no-base`, and every permission denied; it never publishes an
 unread change set as complete
-([migration note](#verify-base-unresolved-1023)).
+([migration note](#verify-base-unresolved-1023),
+[typed in `0.22`](#verifier-typed-stops-1071)).
 
 The change under review never supplies its own comparison or exit policy
 ([migration note](#verify-pr-controlled-inputs-1024)). With a base, an
@@ -5709,7 +7888,10 @@ manifest's, and it alone sets the blocker severities and the verdict; with a
 base and without `--fail-on`, the base manifest's declared `ci.fail_on` also
 fails CI (exit `20`) for any active finding of those severities. An
 in-repository `--diff-from`, `--baseline` or `--policy-pack` file the change
-edits is reported by `SHIP-VERIFY-TRUST-ROOT-TOUCHED`.
+edits is reported by `SHIP-VERIFY-TRUST-ROOT-TOUCHED`, and so are a policy
+pack the base or head manifest declares and the audit log of an
+in-repository `--baseline`
+([migration note](#verify-manifest-bound-trust-roots-1075)).
 
 Before any trigger-skip can return success, non-preview `verify` also requires
 the resolved `--config` path to exist. A missing config is a configuration
@@ -5728,7 +7910,8 @@ resolves the base as above and asks whether the compared commit — the merge
 base with the base, or `HEAD` for a working-tree run without one — holds the
 configured manifest. If it does, the change removes the gate: verify exits 2
 with `control.state: "human_review_required"`, a human `stop` naming the
-removal, and no `configure` or `initialize` action. If base detection finds
+removal, `diff_status.reason: "manifest_removed"` (verifier `0.22`;
+`"not_attempted"` through `0.21`), and no `configure` or `initialize` action. If base detection finds
 nothing, verify fails closed with the base-unresolved stop, and if the base
 holds the manifest but its merge base cannot be read, or a named `--base` is
 not available locally, with the diff-input stop, instead of routing to setup.
@@ -5797,7 +7980,9 @@ fields a consumer may read:
 - `diff_status` (v0.7+) — how completely the compared change set was read, and
   why not when it was not. `completeness` is `"complete" | "partial" |
   "unavailable"`; `reason` is `null` exactly when `completeness` is
-  `"complete"`, and otherwise one of `not_attempted`, `refs_missing`,
+  `"complete"`, and otherwise one of `not_attempted`, `manifest_removed`
+  (v0.22: verify stopped at a change that removes the configured
+  manifest), `refs_missing`,
   `merge_base_missing`, `unrelated_histories`, `objects_missing`,
   `metadata_limit_exceeded`, `body_limit_exceeded`, `git_timeout`,
   `git_failed`. `merge_base_missing` and `unrelated_histories` are
@@ -5806,9 +7991,11 @@ fields a consumer may read:
   roots with no common ancestor, which no fetch can create — `fetch_repairable`
   is the field to branch on. `detail` is a bounded, path-redacted excerpt of
   Git's own diagnostic; when base detection found nothing it instead begins
-  with the token `base_unresolved`, which is what tells that `refs_missing`
-  stop apart from a head ref missing locally
-  ([migration note](#verify-base-unresolved-1023)). `remediation` names the
+  with the token `base_unresolved`, kept for one cycle. Since v0.22,
+  `base_status: "base_unresolved"` is what tells that `refs_missing` stop
+  apart from a named ref missing locally (`base_status: "ref_missing"`);
+  through v0.21 only the token did
+  ([migration note](#verifier-typed-stops-1071)). `remediation` names the
   repair; `fetch_repairable` says whether making refs or objects available
   locally can fix it.
   **`"complete"` is the only value that licenses reading a negative `trigger`
@@ -6085,18 +8272,19 @@ artifact does not leak usernames or confidential workspace directory names.
 `agents-shipgate attest` derives a deterministic, local attestation from
 `agents-shipgate-reports/verifier.json` (enriched from the sibling `report.json`
 when present). The current schema is
-[`docs/attestation-schema.v0.5.json`](docs/attestation-schema.v0.5.json). It
+[`docs/attestation-schema.v0.6.json`](docs/attestation-schema.v0.6.json). It
 records the verdict, the report-derived capability delta, optional local
-organization/CI context, detailed declared `human_ack` entries, a
+organization/CI context, detailed declared `human_ack` entries, the pull
+request's approving reviews when the workflow supplies them, a
 policy-snapshot hash, content hashes of the verify artifacts, and capability
 lock/diff hash bindings and the terminal receipt graph when verify emitted
 those artifacts. It carries no
 wall-clock timestamp — it is content-addressed by git SHAs and artifact hashes,
 so re-deriving from the same inputs is byte-identical. It does not gate;
-`release_decision.decision` remains the only gate. Current v0.5 fields:
+`release_decision.decision` remains the only gate. Current v0.6 fields:
 
 `org bundle` accepts previously generated attestation files through the frozen
-reader path. The emitted bundle projects a current v0.5 attestation and binds
+reader path. The emitted bundle projects a current v0.6 attestation and binds
 the same request, receipt, decision, and artifact-set IDs.
 
 With `--redact` (the default), `source_verifier`, capability lock/diff paths,
@@ -6115,9 +8303,10 @@ those identities should not be recorded.
 - `base_ref`, `head_ref`, `base_tree_sha`, `head_tree_sha`, `mode`
 - `verdict` (`merge_verdict`, `decision`, `applicability`, `can_merge_without_human`)
 - `capability` (`added`, `modified`, `removed`, `trust_root_touched`, `policy_weakened`, `change_ids`)
-- `capability_lock` (`path`, `sha256`, `capability_lock_schema_version`, `semantic_capability_set_hash`, `evidence_set_hash`, `source_set_hash`, `capability_count`)
-- `capability_diff` (`path`, `sha256`, `capability_lock_diff_schema_version`, base/head semantic hashes, `summary`) or `null`
+- `capability_lock` (`path`, `sha256`, `capability_lock_schema_version`, `semantic_capability_set_hash`, `evidence_set_hash`, `source_set_hash`, `definition_set_hash`, `capability_count`)
+- `capability_diff` (`path`, `sha256`, `capability_lock_diff_schema_version`, base/head semantic hashes, `summary` including `definition_changed`) or `null`
 - `human_ack` (`required`, `satisfied`, `outstanding`, `acks`)
+- `approval` (`status`, `source`, `source_sha256`, `pr_number`, `pr_author`, `head_sha`, `approvers[]`, `changes_requested_by[]`, `ignored_approvals[]`); `status: not_supplied` and nothing else without `--reviews`
 - `policy_snapshot_sha256`
 - `policy_packs[]` (`id`, `name`, `version`, `path`, `sha256`, `status`, `rule_count`)
 - `artifact_sha256`
@@ -6128,17 +8317,21 @@ those identities should not be recorded.
 envelope to `.agents-shipgate/capabilities.lock.json` and, by default, a
 byte-identical generated mirror at
 `agents-shipgate-reports/capabilities.lock.json`. The current lock schema is
-[`docs/capability-lock-schema.v0.8.json`](docs/capability-lock-schema.v0.8.json)
-and emitted locks carry `capability_lock_schema_version: "0.8"` plus
-`experimental: false`. Prior schemas stay frozen; a lock declaring `0.6` or
-`0.7` is advanced to `0.8` on read, so nothing needs regenerating.
+[`docs/capability-lock-schema.v0.9.json`](docs/capability-lock-schema.v0.9.json)
+and emitted locks carry `capability_lock_schema_version: "0.9"` plus
+`experimental: false`. Prior schemas stay frozen; a lock declaring `0.6`,
+`0.7` or `0.8` is advanced to `0.9` on read. A `0.8` lock was written under
+capability standard `0.5`, without tool-definition digests, so a diff that
+pairs it with a `0.9` lock is refused with the re-export command.
 
 `agents-shipgate capability diff` compares two lockfiles and emits added,
 removed, `reidentified`, semantic `changed`, and `evidence_changed` rows. The
 current diff schema is
-[`docs/capability-lock-diff-schema.v0.9.json`](docs/capability-lock-diff-schema.v0.9.json)
-and emitted diffs carry `capability_lock_diff_schema_version: "0.9"` plus
-`experimental: false`. `reidentified` is the scope/resource case: scope is part
+[`docs/capability-lock-diff-schema.v0.10.json`](docs/capability-lock-diff-schema.v0.10.json)
+and emitted diffs carry `capability_lock_diff_schema_version: "0.10"` plus
+`experimental: false`. `definition_changed` rows (capability standard `0.6`)
+list paired facts whose tool description, output schema or annotations
+digests moved, independent of the semantic buckets. `reidentified` is the scope/resource case: scope is part
 of capability identity, so a scope escalation changes the id and is paired by
 agent/provider/operation/tool identity instead of being reported as unrelated add/remove
 churn.
@@ -6186,10 +8379,12 @@ both serialize one structure instead of two. The schema is
 and the spec is
 [`docs/capability-payload.md`](docs/capability-payload.md).
 
-**Nothing emits it yet.** No command writes it, no artifact carries it, and
-`contract_version`, `report_schema_version`, the runtime contract JSON, and
-`.well-known/agents-shipgate.json` are all unchanged by its publication. The
-capability lock and lock diff above are unchanged. It is non-gating;
+**`verify` emits the delta view, and the state view is still unemitted.** The
+delta view is the `predicate.delta` of the capability delta attestation that
+`verify` writes (see
+[the attestation specification](docs/capability-delta-attestation.md)). Its
+version and schema path are in the runtime contract JSON. The capability lock
+and lock diff above are unchanged. It is non-gating;
 `release_decision.decision` remains the only gate.
 
 **Validation is two stages, and the schema file is stage one.** Pydantic
@@ -6351,7 +8546,7 @@ These are not stable — assume they may grow but not shrink:
 - **Report `frameworks.{name}` blocks.** New framework summaries (e.g. `frameworks.langchain`) may appear, and new count keys may be added to an existing summary (e.g. `frameworks.google_adk.tool_binding_count`). Tool counts such as `function_tool_count` count tool *definitions*: one tool bound to three agents is one tool and three bindings, and only the binding count moves with the wiring.
 - **Manifest fields.** New optional fields under existing sections.
 - **Check default severities.** May tighten over time. To pin a severity for your repo, use `checks.severity_overrides`.
-- **`release_decision.decision` enum values.** New states (e.g., `insufficient_evidence` added at `report_schema_version` 0.14) may be added. Consumers that switch on the enum MUST fall back to `review_required` for unrecognized values — that is the safe default. Existing values' meanings will not change. New states do not change CI exit codes (exit 20 still requires a `fail_on` match on actual findings).
+- **`release_decision.decision` enum values.** New states (e.g., `insufficient_evidence` added at `report_schema_version` 0.14) may be added. Consumers that switch on the enum MUST fall back to `review_required` for unrecognized values — that is the safe default. Existing values' meanings will not change. New states do not change CI exit codes: the only states the exit code reads are `blocked` and `insufficient_evidence`, which exit 20 in strict mode with or without a `fail_on` match, and every other exit-20 condition reads `fail_on`, blockers, findings or evidence gaps rather than the state (see [Exit codes](#exit-codes)).
 - **`agent_summary.verdict` enum values.** Mirror `release_decision.decision`; same additivity and fallback rule.
 - **`reviewer_summary.verdict` enum values.** Mirror `release_decision.decision` and `agent_summary.verdict`; same additivity and fallback rule. The three enums move in lockstep — adding a value to one without the others is a contract violation.
 - **`reviewer_summary.first_recommended_surface.{kind, name}` enum values.** New surface kinds and names may be added (e.g., when a sixth reviewer lens or fourth audit envelope ships). Consumers that switch on `name` MUST fall back to "ignore the pointer and read every documented surface" for unrecognized values. The priority order between surfaces may also be revised additively when a new surface is added — the contract is the deterministic projection, not the specific ranking.

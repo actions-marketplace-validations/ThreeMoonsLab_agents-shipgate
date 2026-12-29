@@ -1,13 +1,11 @@
 """Resolve the repository as it stands right now, for the control protocol.
 
-Its own module rather than a helper inside ``verify/git.py`` for two reasons.
-It is shared by every entry point that returns control authority — ``verify
+Its own module rather than a helper inside ``verify/git.py`` because it is
+shared by every entry point that returns control authority — ``verify
 --format control`` and ``agents-shipgate agent control`` — and two entry points
 into one decision must apply one currency test; when they did not, ``verify
 --format control`` reported ``complete`` with ``permissions.merge=true`` on a
 workspace ``agent control`` was simultaneously refusing as ``workspace_changed``.
-And ``verify/git.py`` carries line-pinned static-analysis allowlists for its
-subprocess surfaces, so inserting unrelated code there churns a security pin.
 
 Where a workspace's reports live by default is defined here for the same
 reason: ``verify`` writes there and ``agent control`` reads there, and when the
@@ -291,6 +289,32 @@ def _cause(kind: LiveWorkspaceCauseKind, text: str) -> LiveWorkspaceCause:
     if sentence and sentence[-1] not in ".!?":
         sentence += "."
     return LiveWorkspaceCause(kind=kind, text=published_cause_text(sentence))
+
+
+def generated_reports_exclusion(
+    workspace: Path,
+    *,
+    requested_workspace: Path,
+    comparison_ref: str,
+) -> Path | None:
+    """Exclude the default directory when it only contains uncommitted reports."""
+    from agents_shipgate.cli.verify.git import commit_sha
+
+    try:
+        reports = default_reports_dir(requested_workspace)
+        if not os.path.lexists(reports):
+            return None
+        compared = commit_sha(workspace, comparison_ref)
+        if (
+            classify_output_directory(
+                workspace, reports, compared=[compared] if compared else []
+            )
+            is not None
+        ):
+            return None
+        return worktree_exclusion(workspace, reports)
+    except Exception:  # noqa: BLE001 - no exclusion can only surface more paths.
+        return None
 
 
 def worktree_exclusion(root: Path, reports_dir: Path) -> Path | None:
